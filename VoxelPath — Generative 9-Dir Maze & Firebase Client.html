@@ -1,0 +1,1117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoxelPath — Generative 9-Dir Maze & Firebase Client</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; background: #0b0f19; color: #e2e8f0; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    canvas { display: block; outline: none; }
+    .pixel-cell { width: 14px; height: 14px; border-radius: 2px; cursor: pointer; transition: transform 0.08s; }
+    .pixel-cell:hover { transform: scale(1.15); }
+    @media (max-width: 640px) {
+      .pixel-cell { width: 12px; height: 12px; }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation -->
+  <header class="border-b border-slate-800 bg-slate-900/90 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300">
+          <i data-lucide="box" class="w-4 h-4"></i>
+        </div>
+        <div>
+          <h1 class="text-sm font-semibold tracking-tight text-white leading-none">VoxelPath</h1>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="modeBadge">Demo Mode (Local)</p>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-1.5 flex-wrap">
+        <button id="tabPlayer" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition">Play Maze</button>
+        <button id="tabCreator" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition">Creator Studio</button>
+        <button id="btnFirebase" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-amber-300 hover:bg-slate-700 border border-amber-500/30 flex items-center gap-1 transition">
+          <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">Firebase</span>
+        </button>
+        <button id="btnMute" class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 transition" title="Toggle Sound">
+          <i data-lucide="volume-2" class="w-4 h-4"></i>
+        </button>
+        <button id="btnAuth" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 flex items-center gap-1 transition">
+          <i data-lucide="user" class="w-3.5 h-3.5"></i>
+          <span id="authLabel">Sign In</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 flex flex-col gap-4">
+
+    <!-- PLAYER VIEW -->
+    <section id="viewPlayer" class="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+      <!-- Path Selector Sidebar -->
+      <aside class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Saved Dungeon Paths</h2>
+          <span id="pathCount" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0</span>
+        </div>
+        <div id="pathList" class="flex flex-col gap-2 max-h-64 lg:max-h-[420px] overflow-y-auto pr-1"></div>
+
+        <div class="mt-auto pt-3 border-t border-slate-800">
+          <div class="text-[11px] text-slate-400 mb-1.5 font-medium">Active Path String</div>
+          <div id="activePathString" class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2 text-indigo-300 break-all">
+            Select a path to load
+          </div>
+        </div>
+      </aside>
+
+      <!-- 3D Viewport & Controls -->
+      <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+        <div class="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/80">
+          <div>
+            <span id="hudRoomTitle" class="text-xs font-semibold text-white">No Dungeon Loaded</span>
+            <span id="hudCoords" class="mono text-[11px] text-slate-400 ml-2">0, 0, 0</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="btnNextRoom" class="px-2.5 py-1 rounded-md bg-indigo-600/90 hover:bg-indigo-500 text-[11px] font-medium text-white transition">
+              Next Turn Room
+            </button>
+            <button id="btnResetPos" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 transition">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-[340px] sm:min-h-[430px] bg-slate-950">
+          <div id="threeContainer" class="w-full h-full min-h-[340px] sm:min-h-[430px]"></div>
+
+          <!-- Hint Overlay -->
+          <div class="absolute top-3 left-3 pointer-events-none bg-slate-950/75 backdrop-blur border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-300">
+            Drag to look • WASD / Arrows to move • <span class="text-indigo-300 font-medium">Click voxel landmark</span> to inspect
+          </div>
+
+          <!-- On-Screen Touch Controls -->
+          <div class="absolute bottom-3 right-3 flex flex-col items-center gap-1 select-none">
+            <button id="padUp" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▲</button>
+            <div class="flex gap-1">
+              <button id="padLeft" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">◀</button>
+              <button id="padDown" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▼</button>
+              <button id="padRight" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▶</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CREATOR VIEW -->
+    <section id="viewCreator" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- Left: Path Metadata & Node Builder -->
+      <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-white">1. Landmark Nodes & 2D Bitmap</h2>
+          <input id="inputPathTitle" type="text" placeholder="Dungeon Title (e.g. Velvet Corridor)" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white w-full sm:w-64 focus:outline-none focus:border-indigo-500" />
+        </div>
+
+        <!-- Prompt Input -->
+        <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex flex-col gap-2.5">
+          <label class="text-xs font-medium text-slate-300">Describe a landmark for the next turn room</label>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input id="inputPrompt" type="text" placeholder="e.g. A glowing golden lantern hanging from an iron hook" class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500" />
+            <button id="btnDistill" class="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+              <span>Distill to 2D</span>
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span>Object: <strong id="draftObjectLabel" class="text-indigo-300">lantern</strong></span>
+            <span>QR String: <strong id="draftQrLen" class="mono text-emerald-400">92 chars</strong></span>
+          </div>
+        </div>
+
+        <!-- Interactive 16x16 Bitmap Editor -->
+        <div class="flex flex-col sm:flex-row gap-4 items-start">
+          <div class="bg-slate-950 border border-slate-800 rounded-xl p-3">
+            <div id="bitmapGrid" class="grid grid-cols-16 gap-0.5" style="grid-template-columns: repeat(16, minmax(0, 1fr));"></div>
+          </div>
+
+          <div class="flex-1 flex flex-col gap-2.5 w-full">
+            <div class="text-xs font-medium text-slate-300">Paint Brush (2-bit Palette)</div>
+            <div class="flex gap-2 flex-wrap" id="paletteButtons">
+              <button data-color="0" class="pal-btn px-2.5 py-1 rounded-md text-xs border border-slate-700 bg-slate-950 text-slate-300">0 Empty</button>
+              <button data-color="1" class="pal-btn px-2.5 py-1 rounded-md text-xs border border-indigo-400 bg-indigo-600 text-white">1 Primary</button>
+              <button data-color="2" class="pal-btn px-2.5 py-1 rounded-md text-xs border border-amber-400 bg-amber-500 text-slate-950 font-medium">2 Accent</button>
+              <button data-color="3" class="pal-btn px-2.5 py-1 rounded-md text-xs border border-slate-600 bg-slate-700 text-white">3 Detail</button>
+            </div>
+
+            <div class="text-[11px] text-slate-400 mt-1">Encoded <span class="mono">G16B2</span> String:</div>
+            <div class="flex gap-1.5">
+              <input id="draftBitmapStr" readonly class="flex-1 mono text-[10px] bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-emerald-300" />
+              <button id="btnCopyQr" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">Copy</button>
+            </div>
+
+            <button id="btnAddNode" class="mt-2 w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition">
+              + Add Landmark Node to Path
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Node Queue & 9-Dir Path Generator -->
+      <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">2. 9-Direction Path Generator</h2>
+          <span id="draftNodeCount" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 nodes</span>
+        </div>
+
+        <div id="draftNodesList" class="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-1"></div>
+
+        <div class="flex gap-2">
+          <button id="btnGenPath" class="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition">
+            Generate 9-Dir Path
+          </button>
+          <button id="btnSavePath" class="flex-1 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950 transition">
+            Save to Database
+          </button>
+        </div>
+
+        <div class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-indigo-300 break-all min-h-[44px]" id="draftPathOutput">
+          Add at least 2 nodes and click Generate 9-Dir Path.
+        </div>
+
+        <!-- 2D Top-Down Path Preview -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-2 flex flex-col items-center">
+          <span class="text-[10px] text-slate-400 mb-1 self-start">Top-Down Collision-Free Preview (9 Directions)</span>
+          <canvas id="preview2D" width="320" height="190" class="w-full max-w-[320px] h-auto rounded"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Landmark Prompt Modal -->
+  <div id="landmarkModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <span id="modalNodeId" class="mono text-[11px] text-indigo-400 uppercase">NODE</span>
+          <h3 id="modalObjectLabel" class="text-base font-semibold text-white">Landmark</h3>
+        </div>
+        <button id="closeLandmarkModal" class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-slate-200 leading-relaxed" id="modalPromptText"></div>
+      <div class="mono text-[10px] text-slate-400 break-all bg-slate-950/60 p-2 rounded-lg border border-slate-800" id="modalBitmapStr"></div>
+    </div>
+  </div>
+
+  <!-- Auth Modal (Client-Side Web Crypto Login) -->
+  <div id="authModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Client-Side Crypto Login</h3>
+        <button id="closeAuthModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <p class="text-xs text-slate-400">Uses Web Crypto PBKDF2 + random 16-byte salt before saving to Firestore <span class="mono">users</span>.</p>
+      <input id="authUser" type="text" placeholder="Username" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+      <input id="authPass" type="password" placeholder="Password" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+      <div class="flex gap-2">
+        <button id="btnDoLogin" class="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Sign In</button>
+        <button id="btnDoRegister" class="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">Register</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase Config Modal -->
+  <div id="firebaseModal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Connect Your Firebase Project</h3>
+        <button id="closeFirebaseModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <p class="text-xs text-slate-400">Paste your <span class="mono">firebaseConfig</span> JSON from the Firebase Console. Leave blank to stay in local Demo Mode.</p>
+      <textarea id="firebaseConfigInput" rows="7" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}' class="mono text-[11px] bg-slate-950 border border-slate-700 rounded-lg p-3 text-emerald-300 focus:outline-none focus:border-indigo-500"></textarea>
+      <div class="flex gap-2">
+        <button id="btnConnectFirebase" class="flex-1 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950">Connect Firebase</button>
+        <button id="btnUseDemo" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">Demo Mode</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-xs text-white shadow-xl"></div>
+
+  <script>
+    // =========================================================
+    // 1. STATE, AUDIO & STORAGE HELPERS
+    // =========================================================
+    const state = {
+      user: null,
+      firebaseConnected: false,
+      fb: null,
+      muted: false,
+      audioCtx: null,
+      activeBrush: 1,
+      draftGrid: new Uint8Array(256),
+      draftNodes: [],
+      draftPathString: '',
+      paths: [],
+      activePath: null,
+      activeSegments: [],
+      currentRoomIdx: 0
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.add('hidden'), 2800);
+    }
+
+    function playTone(freq, dur = 0.08, type = 'sine') {
+      if (state.muted) return;
+      try {
+        if (!state.audioCtx) state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+        const osc = state.audioCtx.createOscillator();
+        const gain = state.audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.06, state.audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, state.audioCtx.currentTime + dur);
+        osc.connect(gain);
+        gain.connect(state.audioCtx.destination);
+        osc.start();
+        osc.stop(state.audioCtx.currentTime + dur);
+      } catch (_) {}
+    }
+
+    function safeGetStorage(key) {
+      try { return localStorage.getItem(key); } catch (_) { return null; }
+    }
+    function safeSetStorage(key, val) {
+      try { localStorage.setItem(key, val); } catch (_) {}
+    }
+
+    // =========================================================
+    // 2. BITMAP ENCODER / DECODER & 2D-TO-3D VOXEL INFLATION
+    // =========================================================
+    function encodeBitmap16x16(grid) {
+      const bytes = new Uint8Array(64);
+      for (let i = 0; i < 256; i++) {
+        const byteIdx = i >> 2;
+        const shift = (3 - (i & 3)) * 2;
+        bytes[byteIdx] |= (grid[i] & 0b11) << shift;
+      }
+      return 'G16B2:' + btoa(String.fromCharCode(...bytes));
+    }
+
+    function inflateBitmapToVoxels(encoded, maxHalfDepth = 4) {
+      const [, b64] = encoded.split(':');
+      const bin = atob(b64);
+      const size = 16;
+      const grid = new Uint8Array(size * size);
+      for (let i = 0; i < 256; i++) {
+        const byte = bin.charCodeAt(i >> 2);
+        const shift = (3 - (i & 3)) * 2;
+        grid[i] = (byte >> shift) & 0b11;
+      }
+
+      const dist = new Uint8Array(size * size);
+      const queue = [];
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const idx = y * size + x;
+          if (grid[idx] === 0) {
+            dist[idx] = 0;
+            queue.push(idx);
+          } else if (x === 0 || x === size - 1 || y === 0 || y === size - 1) {
+            dist[idx] = 1;
+            queue.push(idx);
+          } else {
+            dist[idx] = 255;
+          }
+        }
+      }
+
+      let head = 0;
+      const dirs = [1, -1, size, -size];
+      while (head < queue.length) {
+        const curr = queue[head++];
+        const cx = curr % size, cy = (curr / size) | 0;
+        const nextDist = dist[curr] + 1;
+        for (const d of dirs) {
+          const n = curr + d;
+          const nx = n % size, ny = (n / size) | 0;
+          if (n < 0 || n >= 256 || Math.abs(nx - cx) + Math.abs(ny - cy) !== 1) continue;
+          if (dist[n] > nextDist) {
+            dist[n] = nextDist;
+            queue.push(n);
+          }
+        }
+      }
+
+      const voxels = [];
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const color = grid[y * size + x];
+          if (color === 0) continue;
+          const halfDepth = Math.min(dist[y * size + x], maxHalfDepth);
+          const wx = x - 7.5;
+          const wy = size - 1 - y;
+          for (let z = -(halfDepth - 1); z <= halfDepth - 1; z++) {
+            voxels.push({ x: wx, y: wy, z, color });
+          }
+        }
+      }
+      return voxels;
+    }
+
+    // Procedural fallback 2D sprite generator from prompt keywords
+    function synthesizeBitmapFromPrompt(prompt) {
+      const p = prompt.toLowerCase();
+      const grid = new Uint8Array(256);
+      const set = (x, y, c) => { if (x >= 0 && x < 16 && y >= 0 && y < 16) grid[y * 16 + x] = c; };
+      let label = 'relic';
+
+      if (p.includes('lantern') || p.includes('lamp') || p.includes('light')) {
+        label = 'lantern';
+        for (let x = 6; x <= 9; x++) { set(x, 2, 3); set(x, 4, 3); set(x, 12, 3); }
+        set(7, 1, 3); set(8, 1, 3);
+        for (let y = 5; y <= 11; y++) {
+          set(5, y, 3); set(10, y, 3);
+          for (let x = 6; x <= 9; x++) set(x, y, (y >= 7 && y <= 9 && x >= 7 && x <= 8) ? 2 : 1);
+        }
+      } else if (p.includes('sword') || p.includes('blade') || p.includes('key')) {
+        label = p.includes('key') ? 'key' : 'sword';
+        for (let y = 2; y <= 10; y++) { set(7, y, 1); set(8, y, 1); }
+        set(7, 1, 2); set(8, 1, 2);
+        for (let x = 4; x <= 11; x++) set(x, 11, 2);
+        for (let y = 12; y <= 14; y++) { set(7, y, 3); set(8, y, 3); }
+        set(6, 14, 2); set(9, 14, 2);
+      } else if (p.includes('tree') || p.includes('crystal') || p.includes('gem')) {
+        label = p.includes('tree') ? 'tree' : 'crystal';
+        const cTop = p.includes('tree') ? 2 : 1;
+        for (let y = 2; y <= 9; y++) {
+          const half = Math.min(5, Math.floor((y - 1) / 1.5));
+          for (let x = 8 - half; x <= 7 + half; x++) set(x, y, (x + y) % 3 === 0 ? 2 : cTop);
+        }
+        for (let y = 10; y <= 14; y++) { set(7, y, 3); set(8, y, 3); }
+      } else {
+        // Symmetric procedural totem seeded by prompt string
+        label = (p.split(/\s+/).find(w => w.length > 3) || 'totem').replace(/[^a-z]/g, '');
+        let hash = 0;
+        for (let i = 0; i < p.length; i++) hash = (hash * 31 + p.charCodeAt(i)) >>> 0;
+        for (let y = 2; y < 14; y++) {
+          for (let x = 3; x < 8; x++) {
+            const bit = (hash >> ((y * 5 + x) % 24)) & 1;
+            const c = bit ? (((x + y) % 4 === 0) ? 2 : 1) : 0;
+            if (c) { set(x, y, c); set(15 - x, y, c); }
+          }
+        }
+        for (let x = 6; x <= 9; x++) set(x, 14, 3);
+      }
+      return { label, grid };
+    }
+
+    // =========================================================
+    // 3. 9-DIRECTION SELF-AVOIDING PATH GENERATOR & PARSER
+    // =========================================================
+    const DIR_VECTORS = [
+      [0, -1, 0],  // 0: N
+      [1, -1, 0],  // 1: NE
+      [1, 0, 0],   // 2: E
+      [1, 1, 0],   // 3: SE
+      [0, 1, 0],   // 4: S
+      [-1, 1, 0],  // 5: SW
+      [-1, 0, 0],  // 6: W
+      [-1, -1, 0], // 7: NW
+      [0, 0, 1]    // 8: Up (+Z layer)
+    ];
+
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+
+    function generatePathString(nodeIds, minDist = 3, maxDist = 6) {
+      const occupied = new Set(['0,0,0']);
+      const segments = [];
+      const key = (x, y, z) => `${x},${y},${z}`;
+
+      function tryPlace(idx, cx, cy, cz, prevDir) {
+        if (idx === nodeIds.length) return true;
+        const dirs = [];
+        for (let d = 0; d < 9; d++) {
+          if (d === prevDir) continue;
+          if (prevDir !== null && prevDir < 8 && d === (prevDir + 4) % 8) continue;
+          dirs.push(d);
+        }
+        shuffle(dirs);
+        const lengths = [];
+        for (let l = minDist; l <= maxDist; l++) lengths.push(l);
+
+        for (const dir of dirs) {
+          const [dx, dy, dz] = DIR_VECTORS[dir];
+          shuffle(lengths);
+          const tryLengths = dir === 8 ? [1] : lengths;
+
+          for (const dist of tryLengths) {
+            const added = [];
+            let valid = true, x = cx, y = cy, z = cz;
+            for (let s = 1; s <= dist; s++) {
+              const nx = x + dx, ny = y + dy, nz = z + dz;
+              const k = key(nx, ny, nz);
+              if (occupied.has(k)) { valid = false; break; }
+              if (dx !== 0 && dy !== 0 && occupied.has(key(x + dx, y, z)) && occupied.has(key(x, y + dy, z))) {
+                valid = false; break;
+              }
+              added.push(k);
+              x = nx; y = ny; z = nz;
+            }
+            if (valid) {
+              for (let rx = -1; rx <= 1 && valid; rx++) {
+                for (let ry = -1; ry <= 1; ry++) {
+                  const rk = key(x + rx, y + ry, z);
+                  if (!added.includes(rk) && occupied.has(rk)) { valid = false; break; }
+                  if (!added.includes(rk)) added.push(rk);
+                }
+              }
+            }
+            if (!valid) continue;
+            for (const k of added) occupied.add(k);
+            segments.push({ dist, dir, nodeId: nodeIds[idx] });
+            if (tryPlace(idx + 1, x, y, z, dir)) return true;
+            segments.pop();
+            for (const k of added) occupied.delete(k);
+          }
+        }
+        return false;
+      }
+
+      if (!tryPlace(0, 0, 0, 0, null)) {
+        throw new Error('Could not find non-intersecting path; try again.');
+      }
+      return 'v1|' + segments.map(s => `${s.dist}:${s.dir}:${s.nodeId}`).join('|');
+    }
+
+    function parsePathString(pathString) {
+      const [, ...raw] = pathString.split('|');
+      let x = 0, y = 0, z = 0;
+      return raw.map(tok => {
+        const [dStr, rStr, nodeId] = tok.split(':');
+        const dist = Number(dStr), dir = Number(rStr);
+        const [dx, dy, dz] = DIR_VECTORS[dir];
+        const start = { x, y, z };
+        x += dx * dist; y += dy * dist; z += dz * dist;
+        return { nodeId, dir, dist, start, roomCenter: { x, y, z } };
+      });
+    }
+
+    // =========================================================
+    // 4. CLIENT-SIDE WEB CRYPTO AUTH (PBKDF2 + SALT)
+    // =========================================================
+    async function hashPassword(password, saltHex) {
+      const enc = new TextEncoder();
+      const keyMat = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+      const saltBytes = new Uint8Array(saltHex.match(/.{2}/g).map(h => parseInt(h, 16)));
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'PBKDF2', salt: saltBytes, iterations: 60000, hash: 'SHA-256' },
+        keyMat, 256
+      );
+      return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function randomSaltHex() {
+      const b = new Uint8Array(16);
+      crypto.getRandomValues(b);
+      return Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('');
+    }
+
+    // =========================================================
+    // 5. THREE.JS 3D DUNGEON & VOXEL RENDERER
+    // =========================================================
+    let scene, camera, renderer, raycaster, mouseVec;
+    let dungeonGroup, clickableMeshes = [];
+    let yaw = 0, pitch = -0.18;
+    const playerPos = new THREE.Vector3(0, 1.8, 0);
+    const keysDown = {};
+
+    function initThree() {
+      const container = document.getElementById('threeContainer');
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x070b14);
+      scene.fog = new THREE.FogExp2(0x070b14, 0.022);
+
+      camera = new THREE.PerspectiveCamera(65, container.clientWidth / container.clientHeight, 0.1, 200);
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.innerHTML = '';
+      container.appendChild(renderer.domElement);
+
+      scene.add(new THREE.AmbientLight(0x94a3b8, 0.85));
+      const dirLight = new THREE.DirectionalLight(0xe0e7ff, 0.9);
+      dirLight.position.set(12, 24, 15);
+      scene.add(dirLight);
+
+      dungeonGroup = new THREE.Group();
+      scene.add(dungeonGroup);
+      raycaster = new THREE.Raycaster();
+      mouseVec = new THREE.Vector2();
+
+      // Mouse / Touch Look & Click Raycast
+      let dragging = false, startX = 0, startY = 0, moved = false;
+      const dom = renderer.domElement;
+      dom.addEventListener('pointerdown', e => {
+        dragging = true; moved = false; startX = e.clientX; startY = e.clientY;
+      });
+      window.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const dx = e.clientX - startX, dy = e.clientY - startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        yaw -= dx * 0.005;
+        pitch = Math.max(-1.1, Math.min(0.8, pitch - dy * 0.004));
+        startX = e.clientX; startY = e.clientY;
+      });
+      window.addEventListener('pointerup', e => {
+        if (!dragging) return;
+        dragging = false;
+        if (!moved) handleCanvasClick(e);
+      });
+
+      window.addEventListener('resize', () => {
+        if (!container.clientWidth) return;
+        camera.aspect = container.clientWidth / container.clientHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(container.clientWidth, container.clientHeight);
+      });
+
+      animateThree();
+    }
+
+    function handleCanvasClick(e) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouseVec.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouseVec.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouseVec, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes, false);
+      if (hits.length > 0) {
+        const { nodeId } = hits[0].object.userData;
+        const node = state.activePath.nodes[nodeId];
+        if (node) {
+          playTone(660, 0.12, 'triangle');
+          document.getElementById('modalNodeId').textContent = `Turn Room • ${nodeId}`;
+          document.getElementById('modalObjectLabel').textContent = node.objectLabel;
+          document.getElementById('modalPromptText').textContent = node.promptText;
+          document.getElementById('modalBitmapStr').textContent = node.bitmapString;
+          document.getElementById('landmarkModal').classList.remove('hidden');
+        }
+      }
+    }
+
+    const PALETTE_HEX = [null, 0x6366f1, 0xf59e0b, 0x334155];
+    const TILE_SCALE = 3.2;
+
+    function buildDungeon3D(pathDoc) {
+      while (dungeonGroup.children.length) dungeonGroup.remove(dungeonGroup.children[0]);
+      clickableMeshes = [];
+      state.activePath = pathDoc;
+      state.activeSegments = parsePathString(pathDoc.pathString);
+      state.currentRoomIdx = 0;
+
+      document.getElementById('activePathString').textContent = pathDoc.pathString;
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 });
+      const roomMat = new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.8 });
+      const railMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.7 });
+
+      // Start platform
+      const startMesh = new THREE.Mesh(new THREE.BoxGeometry(TILE_SCALE * 1.6, 0.3, TILE_SCALE * 1.6), roomMat);
+      startMesh.position.set(0, -0.15, 0);
+      dungeonGroup.add(startMesh);
+
+      state.activeSegments.forEach(seg => {
+        const [dx, dy, dz] = DIR_VECTORS[seg.dir];
+        // Build corridor tiles
+        for (let s = 1; s < seg.dist; s++) {
+          const wx = (seg.start.x + dx * s) * TILE_SCALE;
+          const wz = (seg.start.y + dy * s) * TILE_SCALE;
+          const wy = (seg.start.z + dz * s) * 3.5;
+          const tile = new THREE.Mesh(new THREE.BoxGeometry(TILE_SCALE * 0.92, 0.25, TILE_SCALE * 0.92), floorMat);
+          tile.position.set(wx, wy - 0.125, wz);
+          dungeonGroup.add(tile);
+        }
+
+        // Build 3x3 Turn Room
+        const rx = seg.roomCenter.x * TILE_SCALE;
+        const rz = seg.roomCenter.y * TILE_SCALE;
+        const ry = seg.roomCenter.z * 3.5;
+        const roomFloor = new THREE.Mesh(new THREE.BoxGeometry(TILE_SCALE * 2.7, 0.3, TILE_SCALE * 2.7), roomMat);
+        roomFloor.position.set(rx, ry - 0.15, rz);
+        dungeonGroup.add(roomFloor);
+
+        // Pedestal
+        const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.1, 0.45, 8), railMat);
+        ped.position.set(rx, ry + 0.22, rz);
+        dungeonGroup.add(ped);
+
+        // Inflate 2D bitmap -> 3D Voxel InstancedMesh
+        const node = pathDoc.nodes[seg.nodeId];
+        if (node) {
+          const voxels = inflateBitmapToVoxels(node.bitmapString, 3);
+          const vSize = 0.16;
+          const geo = new THREE.BoxGeometry(vSize, vSize, vSize);
+          const mat = new THREE.MeshStandardMaterial({ roughness: 0.55 });
+          const inst = new THREE.InstancedMesh(geo, mat, voxels.length);
+          const dummy = new THREE.Object3D();
+          const col = new THREE.Color();
+          voxels.forEach((v, i) => {
+            dummy.position.set(v.x * vSize, v.y * vSize, v.z * vSize);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+            inst.setColorAt(i, col.setHex(PALETTE_HEX[v.color]));
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          inst.position.set(rx, ry + 0.55, rz);
+          inst.userData = { nodeId: seg.nodeId, baseY: ry + 0.55 };
+          dungeonGroup.add(inst);
+          clickableMeshes.push(inst);
+        }
+      });
+
+      resetPlayerPosition();
+    }
+
+    function resetPlayerPosition() {
+      playerPos.set(0, 2.2, 2.5);
+      yaw = 0; pitch = -0.18;
+      state.currentRoomIdx = 0;
+      updateHud();
+    }
+
+    function jumpToNextRoom() {
+      if (!state.activeSegments.length) return;
+      const seg = state.activeSegments[state.currentRoomIdx];
+      const rx = seg.roomCenter.x * TILE_SCALE;
+      const rz = seg.roomCenter.y * TILE_SCALE;
+      const ry = seg.roomCenter.z * 3.5;
+      playerPos.set(rx, ry + 2.4, rz + 3.8);
+      yaw = 0; pitch = -0.22;
+      playTone(440, 0.08);
+      state.currentRoomIdx = (state.currentRoomIdx + 1) % state.activeSegments.length;
+      updateHud();
+    }
+
+    function updateHud() {
+      if (!state.activePath) return;
+      document.getElementById('hudRoomTitle').textContent = state.activePath.title;
+      document.getElementById('hudCoords').textContent =
+        `${playerPos.x.toFixed(1)}, ${playerPos.y.toFixed(1)}, ${playerPos.z.toFixed(1)}`;
+    }
+
+    function animateThree() {
+      requestAnimationFrame(animateThree);
+      const speed = 0.14;
+      const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+      const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+      if (keysDown['KeyW'] || keysDown['ArrowUp']) playerPos.addScaledVector(forward, speed);
+      if (keysDown['KeyS'] || keysDown['ArrowDown']) playerPos.addScaledVector(forward, -speed);
+      if (keysDown['KeyA'] || keysDown['ArrowLeft']) playerPos.addScaledVector(right, -speed);
+      if (keysDown['KeyD'] || keysDown['ArrowRight']) playerPos.addScaledVector(right, speed);
+
+      camera.position.copy(playerPos);
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+
+      const t = performance.now() * 0.0012;
+      clickableMeshes.forEach((m, i) => {
+        m.rotation.y = t + i * 0.7;
+      });
+      renderer.render(scene, camera);
+    }
+
+    // =========================================================
+    // 6. CREATOR STUDIO UI & 2D PREVIEW
+    // =========================================================
+    function renderBitmapEditor() {
+      const gridEl = document.getElementById('bitmapGrid');
+      gridEl.innerHTML = '';
+      const colors = ['bg-slate-900', 'bg-indigo-500', 'bg-amber-400', 'bg-slate-600'];
+      for (let i = 0; i < 256; i++) {
+        const cell = document.createElement('div');
+        cell.className = `pixel-cell ${colors[state.draftGrid[i]]}`;
+        cell.addEventListener('click', () => {
+          state.draftGrid[i] = state.activeBrush;
+          renderBitmapEditor();
+        });
+        gridEl.appendChild(cell);
+      }
+      const encoded = encodeBitmap16x16(state.draftGrid);
+      document.getElementById('draftBitmapStr').value = encoded;
+      document.getElementById('draftQrLen').textContent = `${encoded.length} chars`;
+    }
+
+    function renderDraftNodes() {
+      const list = document.getElementById('draftNodesList');
+      document.getElementById('draftNodeCount').textContent = `${state.draftNodes.length} nodes`;
+      list.innerHTML = '';
+      state.draftNodes.forEach((n, idx) => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs';
+        row.innerHTML = `
+          <div class="truncate pr-2">
+            <span class="mono text-indigo-400">${n.nodeId}</span>
+            <span class="text-white font-medium ml-1.5">${n.objectLabel}</span>
+          </div>
+          <button data-idx="${idx}" class="del-node text-slate-400 hover:text-rose-400 text-xs px-1">✕</button>
+        `;
+        list.appendChild(row);
+      });
+      list.querySelectorAll('.del-node').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.draftNodes.splice(Number(btn.dataset.idx), 1);
+          renderDraftNodes();
+        });
+      });
+    }
+
+    function draw2DPreview(pathString) {
+      const canvas = document.getElementById('preview2D');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!pathString.startsWith('v1|')) return;
+
+      const segs = parsePathString(pathString);
+      const pts = [{ x: 0, y: 0 }, ...segs.map(s => s.roomCenter)];
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      const minX = Math.min(...xs) - 2, maxX = Math.max(...xs) + 2;
+      const minY = Math.min(...ys) - 2, maxY = Math.max(...ys) + 2;
+      const scale = Math.min(canvas.width / (maxX - minX || 1), canvas.height / (maxY - minY || 1));
+      const toX = x => (x - minX) * scale;
+      const toY = y => (y - minY) * scale;
+
+      ctx.strokeStyle = '#6366f1';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(toX(0), toY(0));
+      segs.forEach(s => ctx.lineTo(toX(s.roomCenter.x), toY(s.roomCenter.y)));
+      ctx.stroke();
+
+      segs.forEach(s => {
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(toX(s.roomCenter.x), toY(s.roomCenter.y), 5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    // =========================================================
+    // 7. FIREBASE DYNAMIC CONNECTOR & SEED DATA
+    // =========================================================
+    async function connectFirebase(configObj) {
+      const base = 'https://www.gstatic.com/firebasejs/11.0.2/';
+      const { initializeApp } = await import(base + 'firebase-app.js');
+      const { getAuth, signInAnonymously } = await import(base + 'firebase-auth.js');
+      const { getFirestore, collection, getDocs, doc, setDoc, getDoc, addDoc } = await import(base + 'firebase-firestore.js');
+      const { getAI, getGenerativeModel, GoogleAIBackend } = await import(base + 'firebase-ai.js');
+
+      const app = initializeApp(configObj);
+      const auth = getAuth(app);
+      await signInAnonymously(auth);
+      const db = getFirestore(app);
+      const ai = getAI(app, { backend: new GoogleAIBackend() });
+
+      state.fb = { auth, db, ai, collection, getDocs, doc, setDoc, getDoc, addDoc, getGenerativeModel };
+      state.firebaseConnected = true;
+      document.getElementById('modeBadge').textContent = `Firebase Live (${auth.currentUser.uid.slice(0, 6)})`;
+      await loadPaths();
+      showToast('Connected to Firebase!');
+    }
+
+    function seedDemoPaths() {
+      const lantern = synthesizeBitmapFromPrompt('glowing golden lantern');
+      const sword = synthesizeBitmapFromPrompt('ancient iron sword');
+      const crystal = synthesizeBitmapFromPrompt('floating blue crystal');
+
+      const demo1 = {
+        id: 'demo-velvet',
+        title: 'Velvet Vault (Demo)',
+        pathString: 'v1|4:2:n0|5:0:n1|4:6:n2',
+        nodes: {
+          n0: { objectLabel: lantern.label, promptText: 'A glowing golden lantern hanging at the first turn.', bitmapString: encodeBitmap16x16(lantern.grid) },
+          n1: { objectLabel: sword.label, promptText: 'An ancient iron sword marking the northern fork.', bitmapString: encodeBitmap16x16(sword.grid) },
+          n2: { objectLabel: crystal.label, promptText: 'A floating blue crystal humming in the final chamber.', bitmapString: encodeBitmap16x16(crystal.grid) }
+        }
+      };
+      state.paths = [demo1];
+      const saved = safeGetStorage('voxelpath_demo_paths');
+      if (saved) {
+        try { state.paths = JSON.parse(saved); } catch (_) {}
+      }
+      renderPathList();
+      buildDungeon3D(state.paths[0]);
+    }
+
+    async function loadPaths() {
+      if (!state.firebaseConnected) return seedDemoPaths();
+      const snap = await state.fb.getDocs(state.fb.collection(state.fb.db, 'paths'));
+      state.paths = [];
+      snap.forEach(d => state.paths.push({ id: d.id, ...d.data() }));
+      if (!state.paths.length) seedDemoPaths();
+      else {
+        renderPathList();
+        buildDungeon3D(state.paths[0]);
+      }
+    }
+
+    function renderPathList() {
+      const list = document.getElementById('pathList');
+      document.getElementById('pathCount').textContent = state.paths.length;
+      list.innerHTML = '';
+      state.paths.forEach(p => {
+        const btn = document.createElement('button');
+        const active = state.activePath && state.activePath.id === p.id;
+        btn.className = `w-full text-left p-2.5 rounded-lg border transition ${active ? 'bg-indigo-600/20 border-indigo-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`;
+        btn.innerHTML = `
+          <div class="text-xs font-semibold truncate">${p.title}</div>
+          <div class="mono text-[10px] text-slate-400 truncate mt-0.5">${p.pathString}</div>
+        `;
+        btn.addEventListener('click', () => {
+          buildDungeon3D(p);
+          renderPathList();
+          playTone(520, 0.08);
+        });
+        list.appendChild(btn);
+      });
+    }
+
+    // =========================================================
+    // 8. EVENT WIRING
+    // =========================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      if (window.lucide) lucide.createIcons();
+      initThree();
+      seedDemoPaths();
+
+      // Pre-fill editor with a lantern
+      const initSprite = synthesizeBitmapFromPrompt('golden lantern');
+      state.draftGrid = initSprite.grid;
+      renderBitmapEditor();
+
+      // Tabs
+      document.getElementById('tabPlayer').addEventListener('click', () => {
+        document.getElementById('viewPlayer').classList.remove('hidden');
+        document.getElementById('viewCreator').classList.add('hidden');
+        document.getElementById('tabPlayer').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition';
+        document.getElementById('tabCreator').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition';
+      });
+      document.getElementById('tabCreator').addEventListener('click', () => {
+        document.getElementById('viewCreator').classList.remove('hidden');
+        document.getElementById('viewPlayer').classList.add('hidden');
+        document.getElementById('tabCreator').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition';
+        document.getElementById('tabPlayer').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition';
+      });
+
+      // Keyboard & Touch Movement
+      window.addEventListener('keydown', e => { keysDown[e.code] = true; updateHud(); });
+      window.addEventListener('keyup', e => { keysDown[e.code] = false; });
+      const bindPad = (id, code) => {
+        const el = document.getElementById(id);
+        el.addEventListener('pointerdown', () => { keysDown[code] = true; playTone(220, 0.04); });
+        el.addEventListener('pointerup', () => { keysDown[code] = false; });
+        el.addEventListener('pointerleave', () => { keysDown[code] = false; });
+      };
+      bindPad('padUp', 'KeyW'); bindPad('padDown', 'KeyS');
+      bindPad('padLeft', 'KeyA'); bindPad('padRight', 'KeyD');
+
+      document.getElementById('btnNextRoom').addEventListener('click', jumpToNextRoom);
+      document.getElementById('btnResetPos').addEventListener('click', resetPlayerPosition);
+      document.getElementById('btnMute').addEventListener('click', () => {
+        state.muted = !state.muted;
+        showToast(state.muted ? 'Sound muted' : 'Sound enabled');
+      });
+
+      // Modals
+      document.getElementById('closeLandmarkModal').addEventListener('click', () => document.getElementById('landmarkModal').classList.add('hidden'));
+      document.getElementById('btnAuth').addEventListener('click', () => document.getElementById('authModal').classList.remove('hidden'));
+      document.getElementById('closeAuthModal').addEventListener('click', () => document.getElementById('authModal').classList.add('hidden'));
+      document.getElementById('btnFirebase').addEventListener('click', () => document.getElementById('firebaseModal').classList.remove('hidden'));
+      document.getElementById('closeFirebaseModal').addEventListener('click', () => document.getElementById('firebaseModal').classList.add('hidden'));
+
+      // Palette buttons
+      document.querySelectorAll('.pal-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activeBrush = Number(btn.dataset.color);
+          showToast(`Brush ${state.activeBrush} selected`);
+        });
+      });
+
+      // Distill Prompt -> 2D Bitmap (AI Logic when connected, local synthesizer fallback)
+      document.getElementById('btnDistill').addEventListener('click', async () => {
+        const prompt = document.getElementById('inputPrompt').value.trim();
+        if (!prompt) return showToast('Enter a landmark description first.');
+
+        if (state.firebaseConnected) {
+          try {
+            showToast('Calling Firebase AI Logic...');
+            const model = state.fb.getGenerativeModel(state.fb.ai, { model: 'gemini-2.5-flash' });
+            const res = await model.generateContent(
+              `Distill this description into a single concrete object and a 16x16 2D grid of integers 0-3 (0=empty,1=primary,2=accent,3=detail). Return ONLY JSON {"objectLabel":"...","grid":[256 ints]}: ${prompt}`
+            );
+            const parsed = JSON.parse(res.response.text().replace(/```json|```/g, '').trim());
+            if (Array.isArray(parsed.grid) && parsed.grid.length === 256) {
+              state.draftGrid = new Uint8Array(parsed.grid);
+              document.getElementById('draftObjectLabel').textContent = parsed.objectLabel || 'object';
+              renderBitmapEditor();
+              return showToast('AI bitmap generated!');
+            }
+          } catch (err) {
+            showToast('AI fallback used: ' + err.message);
+          }
+        }
+        const synth = synthesizeBitmapFromPrompt(prompt);
+        state.draftGrid = synth.grid;
+        document.getElementById('draftObjectLabel').textContent = synth.label;
+        renderBitmapEditor();
+        playTone(580, 0.08);
+      });
+
+      document.getElementById('btnCopyQr').addEventListener('click', () => {
+        const val = document.getElementById('draftBitmapStr').value;
+        try { navigator.clipboard.writeText(val); } catch (_) {
+          const inp = document.getElementById('draftBitmapStr');
+          inp.select();
+          document.execCommand('copy');
+        }
+        showToast('Copied G16B2 bitmap string!');
+      });
+
+      document.getElementById('btnAddNode').addEventListener('click', () => {
+        const promptText = document.getElementById('inputPrompt').value.trim() || 'Mysterious landmark';
+        const objectLabel = document.getElementById('draftObjectLabel').textContent;
+        const bitmapString = document.getElementById('draftBitmapStr').value;
+        const nodeId = `n${state.draftNodes.length}`;
+        state.draftNodes.push({ nodeId, objectLabel, promptText, bitmapString });
+        renderDraftNodes();
+        playTone(620, 0.07);
+      });
+
+      document.getElementById('btnGenPath').addEventListener('click', () => {
+        if (state.draftNodes.length < 2) return showToast('Add at least 2 landmark nodes first.');
+        const ids = state.draftNodes.map(n => n.nodeId);
+        state.draftPathString = generatePathString(ids);
+        document.getElementById('draftPathOutput').textContent = state.draftPathString;
+        draw2DPreview(state.draftPathString);
+        playTone(740, 0.1);
+      });
+
+      document.getElementById('btnSavePath').addEventListener('click', async () => {
+        if (!state.draftPathString) return showToast('Generate the 9-dir path first.');
+        const title = document.getElementById('inputPathTitle').value.trim() || `Dungeon #${state.paths.length + 1}`;
+        const nodesMap = {};
+        state.draftNodes.forEach(n => {
+          nodesMap[n.nodeId] = { objectLabel: n.objectLabel, promptText: n.promptText, bitmapString: n.bitmapString };
+        });
+
+        const docObj = {
+          title,
+          pathString: state.draftPathString,
+          nodes: nodesMap,
+          ownerUid: state.firebaseConnected ? state.fb.auth.currentUser.uid : 'demo'
+        };
+
+        if (state.firebaseConnected) {
+          const ref = await state.fb.addDoc(state.fb.collection(state.fb.db, 'paths'), docObj);
+          docObj.id = ref.id;
+        } else {
+          docObj.id = 'local-' + Date.now();
+          state.paths.unshift(docObj);
+          safeSetStorage('voxelpath_demo_paths', JSON.stringify(state.paths));
+        }
+
+        renderPathList();
+        buildDungeon3D(docObj);
+        showToast('Dungeon saved! Switch to Play Maze to explore.');
+      });
+
+      // Auth handlers
+      document.getElementById('btnDoRegister').addEventListener('click', async () => {
+        const u = document.getElementById('authUser').value.trim();
+        const p = document.getElementById('authPass').value;
+        if (!u || !p) return showToast('Enter username and password.');
+        const salt = randomSaltHex();
+        const passwordHash = await hashPassword(p, salt);
+
+        if (state.firebaseConnected) {
+          await state.fb.setDoc(state.fb.doc(state.fb.db, 'users', u), {
+            username: u, salt, passwordHash, ownerUid: state.fb.auth.currentUser.uid
+          });
+        } else {
+          safeSetStorage(`voxel_user_${u}`, JSON.stringify({ username: u, salt, passwordHash }));
+        }
+        state.user = u;
+        document.getElementById('authLabel').textContent = u;
+        document.getElementById('authModal').classList.add('hidden');
+        showToast(`Registered ${u} with PBKDF2 hash!`);
+      });
+
+      document.getElementById('btnDoLogin').addEventListener('click', async () => {
+        const u = document.getElementById('authUser').value.trim();
+        const p = document.getElementById('authPass').value;
+        if (!u || !p) return showToast('Enter username and password.');
+
+        let record = null;
+        if (state.firebaseConnected) {
+          const snap = await state.fb.getDoc(state.fb.doc(state.fb.db, 'users', u));
+          if (snap.exists()) record = snap.data();
+        } else {
+          const raw = safeGetStorage(`voxel_user_${u}`);
+          if (raw) record = JSON.parse(raw);
+        }
+        if (!record) return showToast('User not found.');
+        const checkHash = await hashPassword(p, record.salt);
+        if (checkHash !== record.passwordHash) return showToast('Invalid password.');
+
+        state.user = u;
+        document.getElementById('authLabel').textContent = u;
+        document.getElementById('authModal').classList.add('hidden');
+        showToast(`Signed in as ${u}`);
+      });
+
+      // Firebase Config Modal
+      document.getElementById('btnConnectFirebase').addEventListener('click', async () => {
+        try {
+          const cfg = JSON.parse(document.getElementById('firebaseConfigInput').value);
+          await connectFirebase(cfg);
+          document.getElementById('firebaseModal').classList.add('hidden');
+        } catch (err) {
+          showToast('Connection failed: ' + err.message);
+        }
+      });
+      document.getElementById('btnUseDemo').addEventListener('click', () => {
+        document.getElementById('firebaseModal').classList.add('hidden');
+        showToast('Running in Local Demo Mode');
+      });
+    });
+  </script>
+</body>
+</html>
