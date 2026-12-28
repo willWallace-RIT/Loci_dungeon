@@ -50,7 +50,10 @@ method of the loci dungeon generator.
    - Expand boss scaling, multi-run mastery tracking, and clearer end-of-run summaries.
 3. **Signpost Completion Scoring**
    - Initial read-chime, flash banner, and `X/Y` counter are implemented in the prototype; next step is persisting best signpost completion scores per dungeon and adding optional recall/quiz checks at signposts.
-
+4.  **working firebase support
 ## Running Locally
 
-Open `voxel_maze_client.html` directly in a modern browser—it runs immediately in **Local Mode** with a preloaded 2-floor demo dungeon. To connect live cloud storage or AI bitmap generation, click **Firebase** in the top bar and paste your `firebaseConfig` JSON.
+Open `voxel_maze_client.html` directly in a modern browser—it runs immediately in **Local Mode** with a preloaded 2-floor demo dungeon. To connect live cloud storage or AI bitmap generation, 
+
+
+(eventually... **When WORKING** click **Firebase** in the top bar and paste your `firebaseConfig` JSON)
