@@ -82,11 +82,19 @@
         <div class="pt-2 border-t border-slate-800 bg-slate-950/60 rounded-lg p-2.5 flex flex-col gap-1">
           <div class="flex items-center justify-between text-[11px]">
             <span class="font-semibold text-indigo-300" id="hudLevel">Lv 1 • EXP 0/50</span>
+            <span class="mono text-amber-300" id="hudCycle">Run #1</span>
+          </div>
+          <div class="flex items-center justify-between text-[10px]">
             <span class="mono text-emerald-300" id="hudPotions">Potions: 2</span>
+            <div class="flex gap-1">
+              <button id="btnNewGame" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">New Game</button>
+              <button id="btnSaveProg" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 transition">Save Prog</button>
+              <button id="btnLoadProg" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 transition">Load Prog</button>
+            </div>
           </div>
           <div class="text-[11px] text-amber-300 truncate" id="hudWeapon">Weapon: Rusty Blade (+0 ATK)</div>
           <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
-            <span id="hudProgress">Nodes: 0/0</span>
+            <span id="hudProgress">Signposts: 0/0</span>
             <span id="hudBossInfo" class="text-rose-300 font-medium">Boss: End</span>
           </div>
           <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
@@ -378,6 +386,9 @@
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
+      <div id="modalSignpostFlash" class="hidden px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-semibold text-center animate-pulse">
+        ✓ Signpost Read!
+      </div>
       <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-slate-200 leading-relaxed" id="modalPromptText"></div>
       <div class="mono text-[10px] text-slate-400 break-all bg-slate-950/60 p-2 rounded-lg border border-slate-800" id="modalBitmapStr"></div>
     </div>
@@ -458,7 +469,8 @@
       stepDist: 0,
       run: null,
       wallStyle: 'brick',
-      clearedMap: {}
+      clearedMap: {},
+      progressMap: {} // separate per-dungeon NG+ replay progress
     };
 
     function showToast(msg) {
@@ -1267,16 +1279,37 @@
       return { floorIdx: lastFi, nodeId: segs[segs.length - 1].nodeId, auto: true };
     }
 
-    function resetRunLoadout() {
+    function saveCurrentProgress(showMsg = true) {
+      if (!state.activePath || !state.run) return;
+      state.progressMap[state.activePath.id] = {
+        cycle: state.run.cycle || 1,
+        clears: state.run.clears || 0,
+        level: state.run.level,
+        exp: state.run.exp,
+        nextExp: state.run.nextExp,
+        potions: state.run.potions,
+        weapon: state.run.weapon,
+        partyStats: state.run.partyStats
+      };
+      safeSetStorage('voxelpath_progress', JSON.stringify(state.progressMap));
+      if (showMsg) showToast(`Progress saved (Run #${state.run.cycle}, Lv ${state.run.level})`);
+    }
+
+    function loadProgressForPath(pathId) {
+      const saved = state.progressMap[pathId];
+      if (!saved) return false;
       state.stepDist = 0;
       state.run = {
-        level: 1,
-        exp: 0,
-        nextExp: 50,
-        potions: 2,
-        weapon: { name: 'Rusty Blade', atk: 0 },
+        cycle: saved.cycle || 1,
+        clears: saved.clears || 0,
+        level: saved.level || 1,
+        exp: saved.exp || 0,
+        nextExp: saved.nextExp || 50,
+        potions: saved.potions ?? 2,
+        weapon: saved.weapon || { name: 'Rusty Blade', atk: 0 },
         visitedNodes: new Set(),
-        partyStats: [
+        readSignposts: new Set(),
+        partyStats: saved.partyStats || [
           { name: 'Fighter', hp: 140, maxHp: 140, mp: 10, cls: 'fighter', color: '#ef4444' },
           { name: 'Knight', hp: 180, maxHp: 180, mp: 20, cls: 'knight', color: '#eab308' },
           { name: 'White Mage', hp: 110, maxHp: 110, mp: 60, cls: 'white', color: '#f8fafc' },
@@ -1284,27 +1317,64 @@
         ]
       };
       updateRunHud();
+      return true;
+    }
+
+    function resetRunLoadout(keepCycleProgress = false) {
+      state.stepDist = 0;
+      if (keepCycleProgress && state.run) {
+        // NG+ loop: keep EXP, Level, Weapon, Potions, uptick cycle/clears, restore party, reset signposts
+        state.run.clears = (state.run.clears || 0) + 1;
+        state.run.cycle = (state.run.cycle || 1) + 1;
+        state.run.potions = (state.run.potions || 0) + 1;
+        state.run.visitedNodes = new Set();
+        state.run.readSignposts = new Set();
+        state.run.partyStats.forEach(m => { m.hp = m.maxHp; m.mp = Math.min(m.mp + 20, 120); });
+        saveCurrentProgress(false);
+      } else {
+        state.run = {
+          cycle: 1,
+          clears: 0,
+          level: 1,
+          exp: 0,
+          nextExp: 50,
+          potions: 2,
+          weapon: { name: 'Rusty Blade', atk: 0 },
+          visitedNodes: new Set(),
+          readSignposts: new Set(),
+          partyStats: [
+            { name: 'Fighter', hp: 140, maxHp: 140, mp: 10, cls: 'fighter', color: '#ef4444' },
+            { name: 'Knight', hp: 180, maxHp: 180, mp: 20, cls: 'knight', color: '#eab308' },
+            { name: 'White Mage', hp: 110, maxHp: 110, mp: 60, cls: 'white', color: '#f8fafc' },
+            { name: 'Black Mage', hp: 100, maxHp: 100, mp: 70, cls: 'black', color: '#6366f1' }
+          ]
+        };
+      }
+      updateRunHud();
     }
 
     function updateRunHud() {
       if (!state.run) return;
       document.getElementById('hudLevel').textContent = `Lv ${state.run.level} • EXP ${state.run.exp}/${state.run.nextExp}`;
+      document.getElementById('hudCycle').textContent = `Run #${state.run.cycle || 1}`;
       document.getElementById('hudPotions').textContent = `Potions: ${state.run.potions}`;
       document.getElementById('hudWeapon').textContent = `Weapon: ${state.run.weapon.name} (+${state.run.weapon.atk} ATK)`;
 
       if (state.activePath) {
         let totalNodes = 0;
         state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
-        const visited = state.run.visitedNodes ? state.run.visitedNodes.size : 0;
-        document.getElementById('hudProgress').textContent = `Nodes: ${visited}/${totalNodes}`;
-        document.getElementById('hudProgressBar').style.width = `${totalNodes ? Math.min(100, Math.round((visited / totalNodes) * 100)) : 0}%`;
+        const readCount = state.run.readSignposts ? state.run.readSignposts.size : 0;
+        document.getElementById('hudProgress').textContent = `Signposts: ${readCount}/${totalNodes}`;
+        document.getElementById('hudProgressBar').style.width = `${totalNodes ? Math.min(100, Math.round((readCount / totalNodes) * 100)) : 0}%`;
         const end = resolveEndNode(state.activePath);
         document.getElementById('hudBossInfo').textContent = end ? `Boss: F${end.floorIdx + 1} ${end.nodeId}${end.auto ? ' (Auto)' : ''}` : 'Boss: —';
       }
     }
 
     function buildFloor3D(pathDoc, floorIdx, isNewVisit = false) {
-      if (isNewVisit || !state.run) resetRunLoadout();
+      if (isNewVisit || !state.run) {
+        if (!loadProgressForPath(pathDoc.id)) resetRunLoadout(false);
+      }
       while (dungeonGroup.children.length) dungeonGroup.remove(dungeonGroup.children[0]);
       clickableMeshes = [];
       stairMeshes = [];
@@ -1419,10 +1489,15 @@
       const bossNode = end && floor.nodes[end.nodeId] ? floor.nodes[end.nodeId] : Object.values(floor.nodes)[0];
       startBattle(bossNode ? bossNode.bitmapString : null, () => {
         if (state.activePath) {
-          state.clearedMap[state.activePath.id] = { clearedAt: Date.now(), level: state.run ? state.run.level : 1 };
+          let totalNodes = 0;
+          state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
+          const readCount = state.run && state.run.readSignposts ? state.run.readSignposts.size : 0;
+          resetRunLoadout(true); // Keeps EXP, Level, Weapon, Potions; upticks Run #; resets signposts
+          state.clearedMap[state.activePath.id] = { clearedAt: Date.now(), clears: state.run.clears, level: state.run.level };
           safeSetStorage('voxelpath_cleared', JSON.stringify(state.clearedMap));
           renderPathList();
-          showToast(`Dungeon Cleared! Boss of "${state.activePath.title}" defeated!`);
+          buildFloor3D(state.activePath, 0, false); // Restart on Floor 1 for next replay cycle!
+          showToast(`Run #${state.run.cycle - 1} Cleared (${readCount}/${totalNodes} signposts)! Starting Run #${state.run.cycle} with kept EXP & tougher foes.`);
         }
       }, true);
     }
@@ -1460,7 +1535,26 @@
       const floor = state.activePath.floors[state.activeFloorIdx];
       const node = floor.nodes[nodeId];
       if (!node) return;
-      playTone(660, 0.12, 'triangle');
+      const key = `${state.activeFloorIdx}:${nodeId}`;
+      const flashEl = document.getElementById('modalSignpostFlash');
+      let totalNodes = 0;
+      state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
+
+      if (state.run && state.run.readSignposts && !state.run.readSignposts.has(key)) {
+        state.run.readSignposts.add(key);
+        const count = state.run.readSignposts.size;
+        updateRunHud();
+        // Celebratory two-note ding!
+        playTone(880, 0.11, 'triangle');
+        setTimeout(() => playTone(1174.66, 0.18, 'triangle'), 95);
+        flashEl.textContent = `★ Signpost Read! (${count}/${totalNodes})`;
+        flashEl.classList.remove('hidden');
+        showToast(`Signpost recorded! ${count}/${totalNodes} read.`);
+      } else {
+        playTone(660, 0.08, 'triangle');
+        flashEl.classList.add('hidden');
+      }
+
       document.getElementById('modalNodeId').textContent = `Floor ${state.activeFloorIdx + 1} • ${nodeId}`;
       document.getElementById('modalWordBox').textContent = node.word || node.objectLabel;
       document.getElementById('modalObjectLabel').textContent = `Object(s): ${node.objectLabel}`;
@@ -1677,9 +1771,11 @@
       const template = isBoss
         ? { name: 'Archon Sovereign', hp: 240, atk: 32, status: 'Scramble' }
         : ENEMIES[Math.floor(Math.random() * ENEMIES.length)];
-      const scaleLv = state.run.level + state.activeFloorIdx + (isBoss ? 1 : 0);
-      const scaledHp = Math.round(template.hp * (1 + (scaleLv - 1) * 0.28));
-      const scaledAtk = Math.round(template.atk * (1 + (scaleLv - 1) * 0.2));
+      const clears = state.run.clears || 0;
+      const variance = 0.88 + Math.random() * 0.30; // random +/- variation so every run feels alive
+      const scaleLv = Math.max(1, Math.round(state.run.level + state.activeFloorIdx + clears * 0.65 + (isBoss ? 1 : 0)));
+      const scaledHp = Math.round(template.hp * (1 + (scaleLv - 1) * 0.22 + clears * 0.12) * variance);
+      const scaledAtk = Math.round(template.atk * (1 + (scaleLv - 1) * 0.15 + clears * 0.08) * variance);
 
       battleState = {
         isBoss,
@@ -2185,7 +2281,7 @@
         const active = state.activePath && state.activePath.id === p.id;
         btn.className = `w-full text-left p-2.5 rounded-lg border transition ${active ? 'bg-indigo-600/20 border-indigo-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`;
         const cleared = state.clearedMap[p.id];
-        btn.innerHTML = `<div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold truncate">${p.title}</span>${cleared ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">CLEARED</span>' : ''}</div><div class="mono text-[10px] text-slate-400 mt-0.5">${p.floors.length} floor(s)</div>`;
+        btn.innerHTML = `<div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold truncate">${p.title}</span>${cleared ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">×${cleared.clears || 1}</span>` : ''}</div><div class="mono text-[10px] text-slate-400 mt-0.5">${p.floors.length} floor(s)</div>`;
         btn.addEventListener('click', () => { buildFloor3D(p, 0, true); renderPathList(); });
         list.appendChild(btn);
       });
@@ -2211,6 +2307,8 @@
       initThree();
       const savedCleared = safeGetStorage('voxelpath_cleared');
       if (savedCleared) { try { state.clearedMap = JSON.parse(savedCleared); } catch (_) {} }
+      const savedProg = safeGetStorage('voxelpath_progress');
+      if (savedProg) { try { state.progressMap = JSON.parse(savedProg); } catch (_) {} }
       seedDemoPaths();
       renderBitmapEditor();
       updateJoystickUI();
@@ -2300,6 +2398,24 @@
         if (state.stairTarget !== null) triggerStairTransition(state.stairTarget);
       });
       document.getElementById('btnChallengeBoss').addEventListener('click', triggerBossBattle);
+      document.getElementById('btnNewGame').addEventListener('click', () => {
+        if (!state.activePath) return;
+        delete state.progressMap[state.activePath.id];
+        safeSetStorage('voxelpath_progress', JSON.stringify(state.progressMap));
+        resetRunLoadout(false);
+        buildFloor3D(state.activePath, 0, false);
+        showToast('New Game started (Run #1, Lv 1)!');
+      });
+      document.getElementById('btnSaveProg').addEventListener('click', () => saveCurrentProgress(true));
+      document.getElementById('btnLoadProg').addEventListener('click', () => {
+        if (!state.activePath) return;
+        if (loadProgressForPath(state.activePath.id)) {
+          buildFloor3D(state.activePath, 0, false);
+          showToast(`Loaded Run #${state.run.cycle} (Lv ${state.run.level})!`);
+        } else {
+          showToast('No saved progress for this dungeon yet.');
+        }
+      });
       document.getElementById('wallTexSelect').addEventListener('change', e => {
         state.wallStyle = e.target.value;
         buildDoomWalls();
