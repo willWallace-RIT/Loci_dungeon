@@ -1,0 +1,2543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VoxelPath — 3D Character Play, SAT Auto-Path & FF4 Side-View</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; background: #090d16; color: #e2e8f0; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    canvas { display: block; outline: none; }
+    .pixel-cell { width: 14px; height: 14px; border-radius: 2px; cursor: pointer; transition: transform 0.08s; }
+    .pixel-cell:hover { transform: scale(1.15); }
+    @media (max-width: 640px) { .pixel-cell { width: 12px; height: 12px; } }
+    .joystick-pad { touch-action: none; user-select: none; }
+    #threeContainer canvas { touch-action: none; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation -->
+  <header class="border-b border-slate-800 bg-slate-900/95 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300">
+          <i data-lucide="box" class="w-4 h-4"></i>
+        </div>
+        <div>
+          <h1 class="text-sm font-semibold tracking-tight text-white leading-none">VoxelPath</h1>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="modeBadge">Local Mode (No Login Required)</p>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-1.5 flex-wrap">
+        <button id="tabPlayer" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition">Play Maze</button>
+        <button id="tabCreator" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition">Constructor</button>
+        <button id="btnTestBattle" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30 transition">Test Battle</button>
+        <button id="btnFirebase" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-amber-300 hover:bg-slate-700 border border-amber-500/30 flex items-center gap-1 transition">
+          <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">Firebase</span>
+        </button>
+        <button id="btnMute" class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 transition" title="Toggle Sound">
+          <i data-lucide="volume-2" class="w-4 h-4"></i>
+        </button>
+        <button id="btnAuth" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 flex items-center gap-1 transition">
+          <i data-lucide="user" class="w-3.5 h-3.5"></i>
+          <span id="authLabel">Cloud Login</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 flex flex-col gap-4">
+
+    <!-- PLAYER VIEW -->
+    <section id="viewPlayer" class="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+      <aside class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Dungeon Paths</h2>
+          <span id="pathCount" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0</span>
+        </div>
+
+        <!-- Tiny External File Save / Open -->
+        <div class="flex gap-1.5">
+          <button id="btnExportFile" class="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-emerald-300 border border-emerald-500/30 transition">
+            ↓ Save File (.json)
+          </button>
+          <label class="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-sky-300 border border-sky-500/30 text-center cursor-pointer transition">
+            ↑ Open File
+            <input id="inputImportFile" type="file" accept=".json,.vpath" class="hidden" />
+          </label>
+        </div>
+
+        <div id="pathList" class="flex flex-col gap-2 max-h-48 lg:max-h-64 overflow-y-auto pr-1"></div>
+
+        <!-- Run Loadout & Progression (Resets each dungeon visit) -->
+        <div class="pt-2 border-t border-slate-800 bg-slate-950/60 rounded-lg p-2.5 flex flex-col gap-1">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-semibold text-indigo-300" id="hudLevel">Lv 1 • EXP 0/50</span>
+            <span class="mono text-emerald-300" id="hudPotions">Potions: 2</span>
+          </div>
+          <div class="text-[11px] text-amber-300 truncate" id="hudWeapon">Weapon: Rusty Blade (+0 ATK)</div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
+            <span id="hudProgress">Nodes: 0/0</span>
+            <span id="hudBossInfo" class="text-rose-300 font-medium">Boss: End</span>
+          </div>
+          <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            <div id="hudProgressBar" class="h-full bg-indigo-500 transition-all" style="width:0%"></div>
+          </div>
+        </div>
+
+        <!-- Floor Switcher -->
+        <div class="pt-2 border-t border-slate-800">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-[11px] font-medium text-slate-400">Map Layers (Floors)</span>
+            <span id="activeFloorBadge" class="mono text-[11px] text-amber-300">Floor 1</span>
+          </div>
+          <div id="floorButtons" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <div class="mt-auto pt-3 border-t border-slate-800">
+          <div class="text-[11px] text-slate-400 mb-1 font-medium">Current Floor Path String</div>
+          <div id="activePathString" class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2 text-indigo-300 break-all">
+            Select a path
+          </div>
+        </div>
+      </aside>
+
+      <!-- 3D Viewport (Play Mode vs View Mode) -->
+      <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+        <div class="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/80">
+          <div class="flex items-center gap-2">
+            <span id="hudRoomTitle" class="text-xs font-semibold text-white">Dungeon</span>
+            <span id="hudCoords" class="mono text-[11px] text-slate-400">0.0, 0.0</span>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <!-- Play Style vs View Mode Toggle -->
+            <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+              <button id="btnModePlay" class="px-2.5 py-1 rounded-md text-[11px] font-medium bg-indigo-600 text-white transition">Play Mode</button>
+              <button id="btnModeView" class="px-2.5 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-white transition">View Mode</button>
+            </div>
+            <button id="btnNextRoom" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 transition">
+              Next Room
+            </button>
+            <button id="btnUseStairs" class="hidden px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-[11px] font-semibold text-slate-950 transition">
+              Use Stairs
+            </button>
+            <button id="btnChallengeBoss" class="hidden px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white transition">
+              Fight Boss
+            </button>
+            <select id="wallTexSelect" title="Doom Wall Texture" class="bg-slate-950 border border-slate-700 rounded-md px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-indigo-500">
+              <option value="brick">Wall: Brick</option>
+              <option value="tech">Wall: Tech</option>
+              <option value="mossy">Wall: Mossy</option>
+              <option value="obsidian">Wall: Obsidian</option>
+              <option value="none">Wall: Open</option>
+            </select>
+            <button id="btnResetPos" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 transition">
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-[360px] sm:min-h-[450px] bg-slate-950">
+          <div id="threeContainer" class="w-full h-full min-h-[360px] sm:min-h-[450px]"></div>
+
+          <div id="viewportHint" class="absolute top-3 left-3 pointer-events-none bg-slate-950/80 backdrop-blur border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-300">
+            Play Mode: <span class="text-white font-medium">Drag</span> steers camera &amp; runner • <span class="text-white font-medium">W/S or ▲/▼</span> runs • <span class="text-rose-300 font-medium">Crimson room</span> = Boss
+          </div>
+
+          <!-- Context-Sensitive Action Button: Jump <-> Read / Stairs / Boss -->
+          <button id="btnContextAction" class="absolute bottom-3 left-3 select-none w-16 h-16 rounded-full bg-slate-900/90 border-2 border-slate-600 text-slate-200 hover:border-slate-400 active:scale-95 transition flex flex-col items-center justify-center shadow-xl">
+            <span id="ctxActionLabel" class="text-[11px] font-bold tracking-wide uppercase">Jump</span>
+            <span class="text-[9px] text-slate-400 mono">SPACE</span>
+          </button>
+
+          <div class="absolute bottom-3 right-3 flex flex-col items-center gap-1 select-none">
+            <button id="padUp" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▲</button>
+            <div class="flex gap-1">
+              <button id="padLeft" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">◀</button>
+              <button id="padDown" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▼</button>
+              <button id="padRight" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▶</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONSTRUCTOR VIEW -->
+    <section id="viewCreator" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold text-white">Dungeon Constructor</h2>
+            <span id="creatorFloorLabel" class="mono text-[11px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">Floor 1</span>
+          </div>
+          <input id="inputPathTitle" type="text" placeholder="Dungeon Title" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white w-full sm:w-56 focus:outline-none focus:border-indigo-500" />
+        </div>
+
+        <!-- Auto-Pathing (SAT Backward Check) + Fast/Long Mode -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-semibold text-emerald-300">Auto-Path (Backward SAT)</span>
+            <select id="autoModeSelect" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+              <option value="fast">Fast Mode (4 nodes)</option>
+              <option value="long">Long Mode (Custom count)</option>
+            </select>
+            <input id="autoNodeCount" type="number" min="2" max="14" value="7" class="hidden w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white mono" title="Target tunnels" />
+          </div>
+          <button id="btnAutoPath" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition">
+            Auto-Path / Recalculate (Keeps Nodes)
+          </button>
+        </div>
+
+        <!-- Step Switcher -->
+        <div class="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+          <div class="flex items-center gap-2 text-xs">
+            <span id="stepBadge1" class="px-2 py-0.5 rounded bg-indigo-600 text-white font-medium">1. Tunnel Joystick</span>
+            <span class="text-slate-500">→</span>
+            <span id="stepBadge2" class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-medium">2. Word & Object</span>
+          </div>
+          <button id="btnNewBox" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition">
+            + Add New Node
+          </button>
+        </div>
+
+        <!-- STEP 1: JOYSTICK TUNNEL CREATOR -->
+        <div id="stepTunnelPanel" class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row items-center gap-5">
+          <div class="flex flex-col items-center gap-2">
+            <div id="joystickBase" class="joystick-pad relative w-36 h-36 rounded-full bg-slate-900 border-2 border-slate-700 flex items-center justify-center shadow-inner">
+              <span class="absolute top-1.5 text-[10px] mono text-slate-400">N</span>
+              <span class="absolute top-3.5 right-4 text-[10px] mono text-slate-500">NE</span>
+              <span class="absolute right-2 text-[10px] mono text-slate-400">E</span>
+              <span class="absolute bottom-3.5 right-4 text-[10px] mono text-slate-500">SE</span>
+              <span class="absolute bottom-1.5 text-[10px] mono text-slate-400">S</span>
+              <span class="absolute bottom-3.5 left-4 text-[10px] mono text-slate-500">SW</span>
+              <span class="absolute left-2 text-[10px] mono text-slate-400">W</span>
+              <span class="absolute top-3.5 left-4 text-[10px] mono text-slate-500">NW</span>
+              <div id="joystickKnob" class="w-11 h-11 rounded-full bg-indigo-500 border-2 border-indigo-200 shadow-lg pointer-events-none transition-transform duration-75"></div>
+            </div>
+            <span class="text-[11px] text-slate-400">Twirl joystick to aim tunnel</span>
+          </div>
+
+          <div class="flex-1 flex flex-col gap-3 w-full">
+            <div class="grid grid-cols-2 gap-2">
+              <div class="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                <div class="text-[10px] text-slate-400">Selected Direction</div>
+                <div id="joyDirLabel" class="text-sm font-semibold text-indigo-300">2: East</div>
+              </div>
+              <div class="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                <div class="text-[10px] text-slate-400">Tunnel Distance</div>
+                <div class="flex items-center gap-2 mt-0.5">
+                  <input id="joyDistSlider" type="range" min="2" max="6" value="3" class="w-full accent-indigo-500" />
+                  <span id="joyDistVal" class="mono text-xs text-white">3</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-2">
+              <button id="btnTypeRoom" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white border border-indigo-400">Turn Room Node</button>
+              <button id="btnTypeStairUp" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-amber-300 border border-amber-500/40">Stairs Up (+Floor)</button>
+              <button id="btnTypeStairDown" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-sky-300 border border-sky-500/40">Stairs Down (-Floor)</button>
+              <button id="btnTypeBossEnd" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-rose-300 border border-rose-500/40">Boss End Node</button>
+            </div>
+
+            <div id="tunnelCollisionStatus" class="text-xs px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              SAT Clear — no intersection.
+            </div>
+
+            <button id="btnConfirmTunnel" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition">
+              Select Tunnel & Place Node →
+            </button>
+          </div>
+        </div>
+
+        <!-- STEP 2: WORD BOX -> OBJECT(S) -> DESCRIPTION & 16x16 BITMAP -->
+        <div id="stepNodePanel" class="hidden bg-slate-950/70 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="text-[11px] font-medium text-slate-300">Word Box (Anchor Keyword)</label>
+              <input id="inputWordBox" type="text" placeholder="e.g. Twin Keys" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label class="text-[11px] font-medium text-slate-300">Connected Object(s)</label>
+              <input id="inputObjectLabel" type="text" placeholder="e.g. 2 keys, lantern & sword" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-indigo-300 focus:outline-none focus:border-indigo-500" />
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between">
+              <label class="text-[11px] font-medium text-slate-300">Description (Paragraph)</label>
+              <button id="btnReadDescription" class="text-[11px] text-indigo-300 hover:text-indigo-200 font-medium flex items-center gap-1">
+                <i data-lucide="sparkles" class="w-3 h-3"></i>
+                <span>Read from Description & Lump Objects</span>
+              </button>
+            </div>
+            <textarea id="inputDescription" rows="2" placeholder="Describe the object(s)... e.g. Two brass keys beside a glowing lantern." class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"></textarea>
+          </div>
+
+          <div class="flex flex-col sm:flex-row gap-4 items-start pt-1">
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+              <div id="bitmapGrid" class="grid gap-0.5" style="grid-template-columns: repeat(16, minmax(0, 1fr));"></div>
+            </div>
+            <div class="flex-1 flex flex-col gap-2 w-full">
+              <div class="text-[11px] font-medium text-slate-300">Custom Pixel Brush (16×16)</div>
+              <div class="flex gap-1.5 flex-wrap">
+                <button data-color="0" class="pal-btn px-2 py-1 rounded text-[11px] border border-slate-700 bg-slate-950 text-slate-300">0 Empty</button>
+                <button data-color="1" class="pal-btn px-2 py-1 rounded text-[11px] border border-indigo-400 bg-indigo-600 text-white">1 Primary</button>
+                <button data-color="2" class="pal-btn px-2 py-1 rounded text-[11px] border border-amber-400 bg-amber-500 text-slate-950 font-medium">2 Accent</button>
+                <button data-color="3" class="pal-btn px-2 py-1 rounded text-[11px] border border-slate-600 bg-slate-700 text-white">3 Detail</button>
+              </div>
+              <div class="flex gap-1.5 mt-1">
+                <input id="draftBitmapStr" readonly class="flex-1 mono text-[10px] bg-slate-900 border border-slate-800 rounded px-2 py-1 text-emerald-300" />
+                <button id="btnCopyQr" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">Copy</button>
+              </div>
+              <button id="btnCommitNode" class="mt-1 w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition">
+                Save Node & Return to Tunnel Joystick
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Floor Map Preview & Save -->
+      <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Floor Layout & Nodes</h2>
+          <div class="flex gap-1">
+            <button id="btnPrevFloor" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">◀ Flr</button>
+            <button id="btnNextFloor" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">Flr ▶</button>
+          </div>
+        </div>
+
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-2 flex flex-col items-center">
+          <canvas id="preview2D" width="360" height="210" class="w-full max-w-[360px] h-auto rounded"></canvas>
+          <span class="text-[10px] text-slate-400 mt-1">Green = Start • Indigo = Room • Amber = Stairs • Crimson = Boss End</span>
+        </div>
+
+        <div id="draftNodesList" class="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-1"></div>
+
+        <div class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2 text-indigo-300 break-all" id="draftPathOutput">
+          v1|
+        </div>
+
+        <button id="btnSavePath" class="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950 transition">
+          Save Dungeon (Local / Cloud if Signed In)
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- FF4 SIDE-VIEW ATB BATTLE OVERLAY -->
+  <div id="battleOverlay" class="hidden fixed inset-0 z-50 bg-slate-950/95 flex flex-col">
+    <div class="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+      <div class="flex items-center gap-2">
+        <span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-xs font-semibold">SIDE-VIEW ATB BATTLE</span>
+        <span id="battleEnemyName" class="text-sm font-semibold text-white">Miasma Shade</span>
+      </div>
+      <div class="flex items-center gap-3">
+        <div class="w-36 h-3 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+          <div id="enemyHpBar" class="h-full bg-rose-500 transition-all" style="width: 100%"></div>
+        </div>
+        <span id="enemyHpText" class="mono text-xs text-rose-300">160/160</span>
+      </div>
+    </div>
+
+    <div class="relative flex-1 min-h-[240px] bg-slate-950 overflow-hidden">
+      <canvas id="battleCanvas" class="w-full h-full"></canvas>
+      <div id="battleLog" class="absolute top-3 left-1/2 -translate-x-1/2 bg-slate-900/90 border border-slate-700 rounded-lg px-4 py-1.5 text-xs text-amber-200 shadow-lg text-center max-w-md">
+        A wild guardian blocks the stairwell!
+      </div>
+    </div>
+
+    <div class="bg-slate-900 border-t border-slate-800 p-3 grid grid-cols-1 lg:grid-cols-12 gap-3">
+      <div id="partyCards" class="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+      <div class="lg:col-span-4 bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-2">
+        <div id="activeTurnLabel" class="text-xs font-semibold text-indigo-300">Waiting for ATB gauge...</div>
+        <div id="battleActions" class="grid grid-cols-2 gap-1.5"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Landmark Prompt Modal -->
+  <div id="landmarkModal" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <span id="modalNodeId" class="mono text-[11px] text-indigo-400 uppercase">NODE</span>
+          <h3 id="modalWordBox" class="text-base font-semibold text-white">Word</h3>
+          <div id="modalObjectLabel" class="text-xs text-amber-300">Object</div>
+        </div>
+        <button id="closeLandmarkModal" class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-slate-200 leading-relaxed" id="modalPromptText"></div>
+      <div class="mono text-[10px] text-slate-400 break-all bg-slate-950/60 p-2 rounded-lg border border-slate-800" id="modalBitmapStr"></div>
+    </div>
+  </div>
+
+  <!-- Optional Cloud Auth Modal -->
+  <div id="authModal" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Optional Cloud Save Login</h3>
+        <button id="closeAuthModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <p class="text-xs text-slate-400">No login needed to play or save external files. Sign in only if you want cloud saves in Firestore.</p>
+      <input id="authUser" type="text" placeholder="Username" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+      <input id="authPass" type="password" placeholder="Password" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+      <div class="flex gap-2">
+        <button id="btnDoLogin" class="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Sign In</button>
+        <button id="btnDoRegister" class="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">Register</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase Config Modal -->
+  <div id="firebaseModal" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Connect Your Firebase Project</h3>
+        <button id="closeFirebaseModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <p class="text-xs text-slate-400">Paste your <span class="mono">firebaseConfig</span> JSON from the Firebase Console.</p>
+      <textarea id="firebaseConfigInput" rows="6" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}' class="mono text-[11px] bg-slate-950 border border-slate-700 rounded-lg p-3 text-emerald-300 focus:outline-none focus:border-indigo-500"></textarea>
+      <div class="flex gap-2">
+        <button id="btnConnectFirebase" class="flex-1 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950">Connect Firebase</button>
+        <button id="btnUseDemo" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">Local Mode</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-xs text-white shadow-xl"></div>
+
+  <script>
+    // =========================================================
+    // 1. CONSTANTS & STATE
+    // =========================================================
+    const DIR_NAMES = ['North', 'NE', 'East', 'SE', 'South', 'SW', 'West', 'NW'];
+    const DIR_VECTORS = [
+      [0, -1], [1, -1], [1, 0], [1, 1],
+      [0, 1], [-1, 1], [-1, 0], [-1, -1]
+    ];
+
+    const state = {
+      user: null,
+      firebaseConnected: false,
+      fb: null,
+      muted: false,
+      audioCtx: null,
+      activeBrush: 1,
+      draftGrid: new Uint8Array(256),
+      creatorFloors: [{ floorIndex: 0, segments: [], nodes: {}, shapes: [], curX: 0, curY: 0 }],
+      creatorFloorIdx: 0,
+      joyDir: 2,
+      joyDist: 3,
+      pendingNodeType: 'room',
+      pendingPlacement: null,
+      // Player state
+      playMode: 'play', // 'play' (behind character + platform physics) | 'view' (free inspection)
+      paths: [],
+      activePath: null,
+      activeFloorIdx: 0,
+      activeSegments: [],
+      currentRoomIdx: 0,
+      stairTarget: null,
+      projectedMap: null, // Y-axis 2D projection mask for Doom-style 360° raycast
+      stepDist: 0,
+      run: null,
+      wallStyle: 'brick',
+      clearedMap: {}
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.add('hidden'), 2800);
+    }
+
+    function playTone(freq, dur = 0.08, type = 'sine') {
+      if (state.muted) return;
+      try {
+        if (!state.audioCtx) state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+        const osc = state.audioCtx.createOscillator();
+        const gain = state.audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.06, state.audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, state.audioCtx.currentTime + dur);
+        osc.connect(gain); gain.connect(state.audioCtx.destination);
+        osc.start(); osc.stop(state.audioCtx.currentTime + dur);
+      } catch (_) {}
+    }
+
+    function safeGetStorage(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+    function safeSetStorage(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+
+    // =========================================================
+    // 2. BITMAP ENCODING, MULTI-OBJECT SYNTHESIS & VOXELIZER
+    // =========================================================
+    function encodeBitmap16x16(grid) {
+      const bytes = new Uint8Array(64);
+      for (let i = 0; i < 256; i++) {
+        bytes[i >> 2] |= (grid[i] & 0b11) << ((3 - (i & 3)) * 2);
+      }
+      return 'G16B2:' + btoa(String.fromCharCode(...bytes));
+    }
+
+    function decodeBitmap16x16(encoded) {
+      const [, b64] = encoded.split(':');
+      const bin = atob(b64);
+      const grid = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) {
+        grid[i] = (bin.charCodeAt(i >> 2) >> ((3 - (i & 3)) * 2)) & 0b11;
+      }
+      return grid;
+    }
+
+    function drawMiniSprite(grid, kind, ox, oy, scale = 1) {
+      const set = (x, y, c) => {
+        const px = Math.round(ox + x * scale), py = Math.round(oy + y * scale);
+        if (px >= 0 && px < 16 && py >= 0 && py < 16) grid[py * 16 + px] = c;
+      };
+      if (kind === 'lantern') {
+        for (let x = 1; x <= 4; x++) { set(x, 1, 3); set(x, 6, 3); }
+        for (let y = 2; y <= 5; y++) { set(1, y, 3); set(4, y, 3); set(2, y, 2); set(3, y, 2); }
+      } else if (kind === 'key') {
+        set(2, 1, 2); set(3, 1, 2); set(2, 2, 2); set(3, 2, 2);
+        for (let y = 3; y <= 6; y++) set(2, y, 1);
+        set(3, 5, 1); set(3, 6, 1);
+      } else if (kind === 'sword') {
+        for (let y = 0; y <= 4; y++) set(2, y, 1);
+        set(1, 4, 2); set(3, 4, 2); set(2, 5, 3); set(2, 6, 2);
+      } else if (kind === 'crystal') {
+        set(2, 0, 1); set(1, 1, 1); set(2, 1, 2); set(3, 1, 1);
+        set(1, 2, 1); set(2, 2, 1); set(3, 2, 1); set(2, 3, 3);
+      } else if (kind === 'chalice') {
+        for (let x = 1; x <= 4; x++) set(x, 1, 2);
+        set(2, 2, 2); set(3, 2, 2); set(2, 3, 3); set(2, 4, 2); set(1, 5, 2); set(2, 5, 2); set(3, 5, 2);
+      } else {
+        for (let y = 1; y <= 5; y++) for (let x = 1; x <= 4; x++) if ((x + y) % 2 === 0) set(x, y, 1);
+      }
+    }
+
+    function synthesizeFromDescription(wordInput, descInput) {
+      const text = `${wordInput} ${descInput}`.toLowerCase();
+      const keywords = ['lantern', 'key', 'sword', 'crystal', 'chalice'];
+      const found = keywords.filter(k => text.includes(k));
+      const isDouble = /\b(two|twin|double|pair|2|both|couple)\b/.test(text);
+      const isTriple = /\b(three|3|trio)\b/.test(text);
+
+      let items = [];
+      if (found.length >= 2) items = found.slice(0, 3);
+      else if (found.length === 1 && isTriple) items = [found[0], found[0], found[0]];
+      else if (found.length === 1 && isDouble) items = [found[0], found[0]];
+      else if (found.length === 1) items = [found[0]];
+      else items = ['relic'];
+
+      const grid = new Uint8Array(256);
+      if (items.length === 1) drawMiniSprite(grid, items[0], 2, 2, 2);
+      else if (items.length === 2) {
+        drawMiniSprite(grid, items[0], 1, 4, 1);
+        drawMiniSprite(grid, items[1], 9, 4, 1);
+      } else {
+        drawMiniSprite(grid, items[0], 1, 1, 1);
+        drawMiniSprite(grid, items[1], 9, 1, 1);
+        drawMiniSprite(grid, items[2], 5, 8, 1);
+      }
+
+      const word = wordInput.trim() || (items.length > 1 ? `${items.length} ${items[0]}s` : items[0]);
+      const objLabel = items.length > 1 ? items.join(' + ') : items[0];
+      return { word, objLabel, grid };
+    }
+
+    function inflateBitmapToVoxels(encoded, maxHalfDepth = 3) {
+      const grid = decodeBitmap16x16(encoded);
+      const dist = new Uint8Array(256);
+      const queue = [];
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const idx = y * 16 + x;
+          if (grid[idx] === 0) { dist[idx] = 0; queue.push(idx); }
+          else if (x === 0 || x === 15 || y === 0 || y === 15) { dist[idx] = 1; queue.push(idx); }
+          else dist[idx] = 255;
+        }
+      }
+      let head = 0;
+      const dirs = [1, -1, 16, -16];
+      while (head < queue.length) {
+        const curr = queue[head++], cx = curr % 16, cy = (curr / 16) | 0;
+        for (const d of dirs) {
+          const n = curr + d, nx = n % 16, ny = (n / 16) | 0;
+          if (n < 0 || n >= 256 || Math.abs(nx - cx) + Math.abs(ny - cy) !== 1) continue;
+          if (dist[n] > dist[curr] + 1) { dist[n] = dist[curr] + 1; queue.push(n); }
+        }
+      }
+      const voxels = [];
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const c = grid[y * 16 + x];
+          if (!c) continue;
+          const hd = Math.min(dist[y * 16 + x], maxHalfDepth);
+          for (let z = -(hd - 1); z <= hd - 1; z++) {
+            voxels.push({ x: x - 7.5, y: 15 - y, z, color: c });
+          }
+        }
+      }
+      return voxels;
+    }
+
+    // =========================================================
+    // 3. BACKWARD SAT (SEPARATING AXIS THEOREM) & AUTO-PATHING
+    // =========================================================
+    function makeSquarePoly(cx, cy, half) {
+      return [
+        { x: cx - half, y: cy - half },
+        { x: cx + half, y: cy - half },
+        { x: cx + half, y: cy + half },
+        { x: cx - half, y: cy + half }
+      ];
+    }
+
+    function makeTunnelPoly(sx, sy, ex, ey, halfW = 0.28) {
+      const dx = ex - sx, dy = ey - sy;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy * halfW, ny = ux * halfW;
+      // Trim slightly at ends so it doesn't falsely trigger on its own Point A room
+      const ax = sx + ux * 0.65, ay = sy + uy * 0.65;
+      const bx = ex - ux * 0.65, by = ey - uy * 0.65;
+      return [
+        { x: ax + nx, y: ay + ny },
+        { x: bx + nx, y: by + ny },
+        { x: bx - nx, y: by - ny },
+        { x: ax - nx, y: ay - ny }
+      ];
+    }
+
+    function satPolygonsIntersect(polyA, polyB) {
+      const polys = [polyA, polyB];
+      for (const poly of polys) {
+        for (let i = 0; i < poly.length; i++) {
+          const p1 = poly[i], p2 = poly[(i + 1) % poly.length];
+          const axis = { x: -(p2.y - p1.y), y: p2.x - p1.x };
+          let minA = Infinity, maxA = -Infinity;
+          for (const p of polyA) {
+            const proj = p.x * axis.x + p.y * axis.y;
+            if (proj < minA) minA = proj;
+            if (proj > maxA) maxA = proj;
+          }
+          let minB = Infinity, maxB = -Infinity;
+          for (const p of polyB) {
+            const proj = p.x * axis.x + p.y * axis.y;
+            if (proj < minB) minB = proj;
+            if (proj > maxB) maxB = proj;
+          }
+          if (maxA <= minB || maxB <= minA) return false; // Separating axis found
+        }
+      }
+      return true;
+    }
+
+    // Iterate BACKWARD from the end of existing shapes to check desired tunnel + desired node
+    function backwardSATCheck(shapes, curX, curY, dir, dist) {
+      const [dx, dy] = DIR_VECTORS[dir];
+      const endX = curX + dx * dist, endY = curY + dy * dist;
+      const desiredTunnel = makeTunnelPoly(curX, curY, endX, endY, 0.28);
+      const desiredNode = makeSquarePoly(endX, endY, 0.55);
+
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        const prev = shapes[i];
+        // Skip tunnel-vs-immediate-parent-room check at the connection point
+        if (i < shapes.length - 1 && satPolygonsIntersect(desiredTunnel, prev.poly)) {
+          return { valid: false, reason: `SAT hit at step ${i}: tunnel intersects earlier geometry.` };
+        }
+        if (satPolygonsIntersect(desiredNode, prev.poly)) {
+          return { valid: false, reason: `SAT hit at step ${i}: node room overlaps Point A/B.` };
+        }
+      }
+      return { valid: true, endX, endY, desiredTunnel, desiredNode };
+    }
+
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+
+    // Auto-Pathing with Backward SAT + Preserves existing user nodes
+    function autoPathFloor(floor, targetCount, isFastMode) {
+      const preservedList = floor.segments.map(s => floor.nodes[s.nodeId]).filter(Boolean);
+      const count = Math.max(targetCount, preservedList.length || 3);
+      const shapes = [{ poly: makeSquarePoly(0, 0, 0.55) }];
+      const segments = [];
+
+      function walk(idx, cx, cy, prevDir) {
+        if (idx === count) return true;
+        const dirs = [];
+        for (let d = 0; d < 8; d++) {
+          if (d === prevDir) continue;
+          if (prevDir !== null && d === (prevDir + 4) % 8) continue;
+          dirs.push(d);
+        }
+        shuffle(dirs);
+        const dists = isFastMode ? [3, 4] : shuffle([2, 3, 4, 5]);
+
+        for (const dir of dirs) {
+          for (const dist of dists) {
+            const sat = backwardSATCheck(shapes, cx, cy, dir, dist);
+            if (!sat.valid) continue;
+
+            shapes.push({ poly: sat.desiredTunnel });
+            shapes.push({ poly: sat.desiredNode });
+            segments.push({ dist, dir, nodeId: `n${idx}` });
+
+            if (walk(idx + 1, sat.endX, sat.endY, dir)) return true;
+
+            segments.pop();
+            shapes.pop();
+            shapes.pop();
+          }
+        }
+        return false;
+      }
+
+      if (!walk(0, 0, 0, null)) {
+        throw new Error('Auto-path could not fit without SAT collision; try fewer nodes.');
+      }
+
+      floor.segments = segments;
+      floor.shapes = shapes;
+      const lastSeg = parseFloorPathString('v1|' + segments.map(s => `${s.dist}:${s.dir}:${s.nodeId}`).join('|')).slice(-1)[0];
+      floor.curX = lastSeg ? lastSeg.roomCenter.x : 0;
+      floor.curY = lastSeg ? lastSeg.roomCenter.y : 0;
+
+      // Refill preserved nodes onto the new pathing structure
+      const newNodes = {};
+      segments.forEach((s, i) => {
+        if (preservedList[i]) {
+          newNodes[s.nodeId] = preservedList[i];
+        } else {
+          const auto = synthesizeFromDescription(`Node ${i + 1}`, 'A glowing crystal marker along the path.');
+          newNodes[s.nodeId] = {
+            word: auto.word,
+            objectLabel: auto.objLabel,
+            promptText: `Auto-generated landmark at ${DIR_NAMES[s.dir]} turn.`,
+            bitmapString: encodeBitmap16x16(auto.grid),
+            type: 'room'
+          };
+        }
+      });
+      floor.nodes = newNodes;
+    }
+
+    function parseFloorPathString(pathString) {
+      if (!pathString || !pathString.startsWith('v1|')) return [];
+      const [, ...raw] = pathString.split('|').filter(Boolean);
+      let x = 0, y = 0;
+      return raw.map(tok => {
+        const [dStr, rStr, nodeId] = tok.split(':');
+        const dist = Number(dStr), dir = Number(rStr);
+        const [dx, dy] = DIR_VECTORS[dir];
+        const start = { x, y };
+        x += dx * dist; y += dy * dist;
+        return { nodeId, dir, dist, start, roomCenter: { x, y } };
+      });
+    }
+
+    // =========================================================
+    // 4. THREE.JS 3D CHARACTER, BEHIND-BACK CAMERA & PLATFORM PHYSICS
+    // =========================================================
+    let scene, camera, renderer, raycaster, mouseVec;
+    let dungeonGroup, wallGroup, playerMesh, playerParts = null;
+    let clickableMeshes = [], stairMeshes = [], bossMeshes = [];
+    let charPos = new THREE.Vector3(0, 0, 0);
+    let charYaw = -Math.PI / 2; // Facing East initially
+    let charVelY = 0;
+    let isGrounded = true;
+    let nearbyContext = { mode: 'jump', nodeId: null, targetFloor: null };
+    let camPitchOffset = 0.0;
+    let runPhase = 0;
+    let viewYaw = -0.68, viewPitch = -0.35;
+    let viewCamPos = new THREE.Vector3(-4, 6, 6);
+    const keysDown = {};
+
+    function createCharacterMesh() {
+      const grp = new THREE.Group();
+      const bodyRoot = new THREE.Group();
+      grp.add(bodyRoot);
+
+      const suitMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.45 });
+      const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.5 });
+      const capeMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.7, side: THREE.DoubleSide });
+
+      // Torso
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), suitMat);
+      torso.position.y = 0.78;
+      bodyRoot.add(torso);
+
+      // Head + visor + hair tuft
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.32), skinMat);
+      head.position.y = 1.24;
+      bodyRoot.add(head);
+
+      const hair = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.35), trimMat);
+      hair.position.set(0, 1.38, 0.02);
+      bodyRoot.add(hair);
+
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.06), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.5 }));
+      visor.position.set(0, 1.24, -0.17);
+      bodyRoot.add(visor);
+
+      // Flowing cape on back (+Z local)
+      const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.56), capeMat);
+      cape.position.set(0, 0.72, 0.16);
+      cape.rotation.x = 0.22;
+      bodyRoot.add(cape);
+
+      // Articulated limbs with shoulder/hip pivots
+      function makeLimb(w, h, d, mat, px, py) {
+        const pivot = new THREE.Group();
+        pivot.position.set(px, py, 0);
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        mesh.position.y = -h / 2;
+        pivot.add(mesh);
+        bodyRoot.add(pivot);
+        return pivot;
+      }
+
+      const armL = makeLimb(0.13, 0.44, 0.14, suitMat, -0.28, 1.0);
+      const armR = makeLimb(0.13, 0.44, 0.14, suitMat, 0.28, 1.0);
+      const legL = makeLimb(0.15, 0.48, 0.16, trimMat, -0.12, 0.52);
+      const legR = makeLimb(0.15, 0.48, 0.16, trimMat, 0.12, 0.52);
+
+      playerParts = { bodyRoot, cape, armL, armR, legL, legR };
+      return grp;
+    }
+
+    // Procedural Doom-style wall textures via offscreen canvas
+    function createProceduralWallTexture(style) {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+
+      if (style === 'brick') {
+        ctx.fillStyle = '#334155'; ctx.fillRect(0, 0, 128, 128);
+        for (let row = 0; row < 4; row++) {
+          const offset = (row % 2) * 32;
+          for (let col = -1; col < 3; col++) {
+            const shade = 65 + ((row * 17 + col * 31) & 31);
+            ctx.fillStyle = `rgb(${shade}, ${shade + 8}, ${shade + 22})`;
+            ctx.fillRect(col * 64 + offset + 3, row * 32 + 3, 58, 26);
+          }
+        }
+      } else if (style === 'tech') {
+        ctx.fillStyle = '#1e293b'; ctx.fillRect(0, 0, 128, 128);
+        ctx.strokeStyle = '#64748b'; ctx.lineWidth = 4;
+        ctx.strokeRect(6, 6, 116, 116);
+        for (let y = 20; y < 110; y += 16) {
+          ctx.fillStyle = '#334155'; ctx.fillRect(14, y, 100, 8);
+        }
+        ctx.fillStyle = '#38bdf8'; ctx.fillRect(16, 12, 24, 6);
+        ctx.fillStyle = '#f59e0b'; ctx.fillRect(88, 110, 24, 6);
+      } else if (style === 'mossy') {
+        ctx.fillStyle = '#2f3e34'; ctx.fillRect(0, 0, 128, 128);
+        for (let row = 0; row < 4; row++) {
+          const off = (row % 2) * 32;
+          for (let col = -1; col < 3; col++) {
+            const g = 75 + ((row * 19 + col * 23) & 24);
+            ctx.fillStyle = `rgb(${g - 18}, ${g}, ${g - 12})`;
+            ctx.fillRect(col * 64 + off + 3, row * 32 + 3, 58, 26);
+          }
+        }
+        ctx.fillStyle = 'rgba(34,197,94,0.35)';
+        for (let i = 0; i < 40; i++) {
+          ctx.fillRect((i * 37) % 120, (i * 19) % 120, 10 + (i % 8), 6 + (i % 6));
+        }
+      } else { // obsidian
+        ctx.fillStyle = '#0f172a'; ctx.fillRect(0, 0, 128, 128);
+        ctx.strokeStyle = '#6366f1'; ctx.lineWidth = 2;
+        ctx.strokeRect(4, 4, 120, 120);
+        ctx.beginPath();
+        ctx.moveTo(0, 64); ctx.lineTo(64, 0); ctx.lineTo(128, 64); ctx.lineTo(64, 128); ctx.closePath();
+        ctx.strokeStyle = 'rgba(129,140,248,0.55)'; ctx.stroke();
+        ctx.fillStyle = 'rgba(244,63,94,0.22)';
+        ctx.fillRect(48, 48, 32, 32);
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.NearestFilter;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    // 4-tier stepped wall layers: 0=solid, 1=8x8 dither, 2=4x4 dither, 3=2x2 dither, 4=fully transparent
+    let wallLayers = [], wallEntries = [], wallHeightConst = 2.6;
+    const _wallDummy = new THREE.Object3D();
+
+    // Generate stepped Bayer-style stipple texture by cell block size (8x8 light, 4x4 medium, 2x2 sparse)
+    function createSteppedDitherTexture(baseTex, tier) {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(baseTex.image, 0, 0);
+      const img = ctx.getImageData(0, 0, 128, 128);
+      const d = img.data;
+      const block = tier === 1 ? 8 : tier === 2 ? 4 : 2;
+      const threshold = tier === 1 ? 0.72 : tier === 2 ? 0.45 : 0.22;
+
+      for (let y = 0; y < 128; y++) {
+        for (let x = 0; x < 128; x++) {
+          const bx = Math.floor(x / block);
+          const by = Math.floor(y / block);
+          // Ordered hash pattern for clean retro stipple density
+          const h = ((bx * 3 + by * 5) ^ (bx * by)) & 15;
+          if (h / 16 >= threshold) {
+            d[(y * 128 + x) * 4 + 3] = 0;
+          }
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.NearestFilter;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    // Build procedurally generated Doom walls around the Y-axis 2D projected walkable perimeter
+    function buildDoomWalls() {
+      if (!wallGroup) return;
+      while (wallGroup.children.length) wallGroup.remove(wallGroup.children[0]);
+      wallLayers = [];
+      wallEntries = [];
+      if (state.wallStyle === 'none' || !state.projectedMap) return;
+
+      const m = state.projectedMap;
+      const stepWorld = 0.95;
+      const wallHeight = wallHeightConst;
+      const positions = [];
+
+      const countX = Math.floor(m.span / stepWorld);
+      for (let gz = 1; gz < countX - 1; gz++) {
+        for (let gx = 1; gx < countX - 1; gx++) {
+          const wx = m.minX + gx * stepWorld;
+          const wz = m.minZ + gz * stepWorld;
+          if (isWalkable2D(wx, wz)) continue;
+          if (
+            isWalkable2D(wx + stepWorld, wz) ||
+            isWalkable2D(wx - stepWorld, wz) ||
+            isWalkable2D(wx, wz + stepWorld) ||
+            isWalkable2D(wx, wz - stepWorld)
+          ) {
+            positions.push([wx, wz]);
+          }
+        }
+      }
+      if (!positions.length) return;
+
+      const baseTex = createProceduralWallTexture(state.wallStyle);
+      const geo = new THREE.BoxGeometry(stepWorld * 1.05, wallHeight, stepWorld * 1.05);
+
+      const mats = [
+        new THREE.MeshStandardMaterial({ map: baseTex, roughness: 0.78 }),
+        new THREE.MeshStandardMaterial({ map: createSteppedDitherTexture(baseTex, 1), roughness: 0.78, alphaTest: 0.5, side: THREE.DoubleSide }),
+        new THREE.MeshStandardMaterial({ map: createSteppedDitherTexture(baseTex, 2), roughness: 0.78, alphaTest: 0.5, side: THREE.DoubleSide }),
+        new THREE.MeshStandardMaterial({ map: createSteppedDitherTexture(baseTex, 3), roughness: 0.78, alphaTest: 0.5, side: THREE.DoubleSide })
+      ];
+
+      wallLayers = mats.map(mat => new THREE.InstancedMesh(geo, mat, positions.length));
+
+      positions.forEach(([wx, wz], i) => {
+        wallEntries.push({ x: wx, z: wz, level: 0 });
+        for (let l = 0; l < 4; l++) {
+          _wallDummy.position.set(wx, wallHeight / 2 - 0.15, wz);
+          _wallDummy.scale.set(l === 0 ? 1 : 0, l === 0 ? 1 : 0, l === 0 ? 1 : 0);
+          _wallDummy.updateMatrix();
+          wallLayers[l].setMatrixAt(i, _wallDummy.matrix);
+        }
+      });
+      wallLayers.forEach(mesh => {
+        mesh.instanceMatrix.needsUpdate = true;
+        wallGroup.add(mesh);
+      });
+    }
+
+    // Stepped ray-cylinder dithering: 8x8 -> 4x4 -> 2x2 -> completely transparent inner core
+    function updateCameraRayWallCulling() {
+      if (!wallLayers.length || !wallEntries.length) return;
+      const cx = camera.position.x, cz = camera.position.z;
+      const px = charPos.x, pz = charPos.z;
+      const rdx = px - cx, rdz = pz - cz;
+      const rayLenSq = rdx * rdx + rdz * rdz || 0.0001;
+
+      let dirty = false;
+      for (let i = 0; i < wallEntries.length; i++) {
+        const w = wallEntries[i];
+        let targetLevel = 0;
+
+        if (state.playMode === 'play') {
+          const t = Math.max(0, Math.min(1, ((w.x - cx) * rdx + (w.z - cz) * rdz) / rayLenSq));
+          const closestX = cx + t * rdx;
+          const closestZ = cz + t * rdz;
+          const dist = Math.hypot(w.x - closestX, w.z - closestZ);
+          const camDist = Math.hypot(w.x - cx, w.z - cz);
+
+          if (camDist < 1.15 || (t <= 0.94 && dist < 0.85)) {
+            targetLevel = 4; // Fully transparent (nothing rendered)
+          } else if (t <= 0.95 && dist < 1.4) {
+            targetLevel = 3; // 2x2 heavy dither
+          } else if (t <= 0.96 && dist < 2.05) {
+            targetLevel = 2; // 4x4 medium dither
+          } else if (t <= 0.97 && dist < 2.75) {
+            targetLevel = 1; // 8x8 light dither
+          }
+        }
+
+        if (targetLevel !== w.level) {
+          w.level = targetLevel;
+          dirty = true;
+          for (let l = 0; l < 4; l++) {
+            const show = l === targetLevel;
+            _wallDummy.position.set(w.x, wallHeightConst / 2 - 0.15, w.z);
+            _wallDummy.scale.set(show ? 1 : 0, show ? 1 : 0, show ? 1 : 0);
+            _wallDummy.updateMatrix();
+            wallLayers[l].setMatrixAt(i, _wallDummy.matrix);
+          }
+        }
+      }
+
+      if (dirty) {
+        wallLayers.forEach(mesh => { mesh.instanceMatrix.needsUpdate = true; });
+      }
+    }
+
+    function initThree() {
+      const container = document.getElementById('threeContainer');
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x070b14);
+      scene.fog = new THREE.FogExp2(0x070b14, 0.016);
+
+      camera = new THREE.PerspectiveCamera(62, container.clientWidth / container.clientHeight, 0.1, 200);
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.innerHTML = '';
+      container.appendChild(renderer.domElement);
+
+      scene.add(new THREE.AmbientLight(0x94a3b8, 0.9));
+      const dl = new THREE.DirectionalLight(0xe0e7ff, 0.95);
+      dl.position.set(12, 24, 15);
+      scene.add(dl);
+
+      dungeonGroup = new THREE.Group();
+      scene.add(dungeonGroup);
+      wallGroup = new THREE.Group();
+      scene.add(wallGroup);
+
+      playerMesh = createCharacterMesh();
+      scene.add(playerMesh);
+
+      raycaster = new THREE.Raycaster();
+      mouseVec = new THREE.Vector2();
+
+      let dragging = false, sx = 0, sy = 0, moved = false;
+      renderer.domElement.addEventListener('pointerdown', e => {
+        dragging = true; moved = false; sx = e.clientX; sy = e.clientY;
+      });
+      window.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        if (state.playMode === 'view') {
+          viewYaw -= dx * 0.005;
+          viewPitch = Math.max(-1.2, Math.min(0.4, viewPitch - dy * 0.004));
+        } else {
+          charYaw -= dx * 0.007;
+          camPitchOffset = Math.max(-0.45, Math.min(0.45, camPitchOffset + dy * 0.003));
+        }
+        sx = e.clientX; sy = e.clientY;
+      });
+      window.addEventListener('pointerup', e => {
+        if (!dragging) return;
+        dragging = false;
+        if (!moved) handleCanvasClick(e);
+      });
+      window.addEventListener('resize', () => {
+        if (!container.clientWidth) return;
+        camera.aspect = container.clientWidth / container.clientHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(container.clientWidth, container.clientHeight);
+      });
+      animateThree();
+    }
+
+    function handleCanvasClick(e) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouseVec.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouseVec.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouseVec, camera);
+
+      const bossHits = raycaster.intersectObjects(bossMeshes, false);
+      if (bossHits.length > 0) {
+        triggerBossBattle();
+        return;
+      }
+
+      const stairHits = raycaster.intersectObjects(stairMeshes, false);
+      if (stairHits.length > 0) {
+        triggerStairTransition(stairHits[0].object.userData.targetFloor);
+        return;
+      }
+
+      const hits = raycaster.intersectObjects(clickableMeshes, false);
+      if (hits.length > 0) {
+        const { nodeId } = hits[0].object.userData;
+        const floor = state.activePath.floors[state.activeFloorIdx];
+        const node = floor.nodes[nodeId];
+        if (node) {
+          playTone(660, 0.12, 'triangle');
+          document.getElementById('modalNodeId').textContent = `Floor ${state.activeFloorIdx + 1} • ${nodeId}`;
+          document.getElementById('modalWordBox').textContent = node.word || node.objectLabel;
+          document.getElementById('modalObjectLabel').textContent = `Object(s): ${node.objectLabel}`;
+          document.getElementById('modalPromptText').textContent = node.promptText;
+          document.getElementById('modalBitmapStr').textContent = node.bitmapString;
+          document.getElementById('landmarkModal').classList.remove('hidden');
+        }
+      }
+    }
+
+    const TILE = 5.4;
+    const ROOM_HALF = 2.45;
+    const PALETTE_HEX = [null, 0x6366f1, 0xf59e0b, 0x334155];
+
+    // Project entire floor from Y-axis onto a 2D plane (512x512 walkable mask)
+    function buildProjected2DMap(segments) {
+      const pts = [{ x: 0, y: 0 }, ...segments.map(s => s.roomCenter)];
+      const xs = pts.map(p => p.x * TILE), zs = pts.map(p => p.y * TILE);
+      const pad = TILE * 2.5;
+      const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad;
+      const minZ = Math.min(...zs) - pad, maxZ = Math.max(...zs) + pad;
+      const span = Math.max(maxX - minX, maxZ - minZ, 20);
+      const res = 512;
+
+      const cvs = document.createElement('canvas');
+      cvs.width = res; cvs.height = res;
+      const ctx = cvs.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, res, res);
+
+      const toPx = (wx, wz) => [((wx - minX) / span) * res, ((wz - minZ) / span) * res];
+      const scale = res / span;
+      ctx.fillStyle = '#fff';
+
+      // Start Pad (Point A)
+      const [sx0, sz0] = toPx(0, 0);
+      const rPx = ROOM_HALF * 2 * scale;
+      ctx.fillRect(sx0 - rPx / 2, sz0 - rPx / 2, rPx, rPx);
+
+      // Corridors + Turn Rooms projected top-down
+      segments.forEach(seg => {
+        const sx = seg.start.x * TILE, sz = seg.start.y * TILE;
+        const ex = seg.roomCenter.x * TILE, ez = seg.roomCenter.y * TILE;
+        const [p1x, p1z] = toPx(sx, sz);
+        const [p2x, p2z] = toPx(ex, ez);
+
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = (seg.dir % 2 === 1 ? 2.55 : 2.4) * scale;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p1x, p1z);
+        ctx.lineTo(p2x, p2z);
+        ctx.stroke();
+
+        ctx.fillRect(p2x - rPx / 2, p2z - rPx / 2, rPx, rPx);
+      });
+
+      const img = ctx.getImageData(0, 0, res, res).data;
+      const mask = new Uint8Array(res * res);
+      for (let i = 0; i < res * res; i++) mask[i] = img[i * 4] > 128 ? 1 : 0;
+      state.projectedMap = { mask, res, minX, minZ, span };
+    }
+
+    function isWalkable2D(wx, wz) {
+      const m = state.projectedMap;
+      if (!m) return true;
+      const px = Math.floor(((wx - m.minX) / m.span) * m.res);
+      const pz = Math.floor(((wz - m.minZ) / m.span) * m.res);
+      if (px < 0 || px >= m.res || pz < 0 || pz >= m.res) return false;
+      return m.mask[pz * m.res + px] === 1;
+    }
+
+    // Doom-style 360° 2D raycast from player location to enforce wall boundaries
+    function moveWith360Raycast(wx, wz, dx, dz) {
+      const radius = 0.38;
+      let nx = wx + dx, nz = wz + dz;
+
+      // Cast 16 rays in 360° around candidate position; push back from any wall hit
+      const numRays = 16;
+      for (let i = 0; i < numRays; i++) {
+        const ang = (i / numRays) * Math.PI * 2;
+        const rx = Math.cos(ang), rz = Math.sin(ang);
+        for (let d = 0.08; d <= radius; d += 0.08) {
+          if (!isWalkable2D(nx + rx * d, nz + rz * d)) {
+            const push = (radius - d) + 0.02;
+            nx -= rx * push * 0.55;
+            nz -= rz * push * 0.55;
+            break;
+          }
+        }
+      }
+      return isWalkable2D(nx, nz) ? { x: nx, z: nz } : { x: wx, z: wz };
+    }
+
+    function addFlushCorridor(start, end, dir, floorMat) {
+      const sx = start.x * TILE, sz = start.y * TILE;
+      const ex = end.x * TILE, ez = end.y * TILE;
+      const dx = ex - sx, dz = ez - sz;
+      const len = Math.hypot(dx, dz);
+      const angle = Math.atan2(dx, dz);
+      const isDiag = dir % 2 === 1;
+
+
+
+      if (!isDiag) {
+        const corr = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, Math.max(0.5, len - ROOM_HALF * 1.7)), floorMat);
+        corr.position.set((sx + ex) / 2, -0.11, (sz + ez) / 2);
+        corr.rotation.y = angle;
+        dungeonGroup.add(corr);
+      } else {
+        const halfW = 1.35;
+        const span = Math.max(0.6, len - ROOM_HALF * 1.3);
+        const shape = new THREE.Shape();
+        shape.moveTo(-halfW, -span / 2);
+        shape.lineTo(0, -span / 2 - halfW);
+        shape.lineTo(halfW, -span / 2);
+        shape.lineTo(halfW, span / 2);
+        shape.lineTo(0, span / 2 + halfW);
+        shape.lineTo(-halfW, span / 2);
+        shape.closePath();
+
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.22, bevelEnabled: false });
+        geo.rotateX(Math.PI / 2);
+        const mesh = new THREE.Mesh(geo, floorMat);
+        mesh.position.set((sx + ex) / 2, 0.0, (sz + ez) / 2);
+        mesh.rotation.y = angle;
+        dungeonGroup.add(mesh);
+      }
+    }
+
+    const WEAPON_DROPS = [
+      { name: 'Iron Edge', atk: 6 },
+      { name: 'Silver Sabre', atk: 10 },
+      { name: 'Runic Halberd', atk: 15 },
+      { name: 'Astral Claymore', atk: 22 }
+    ];
+
+    function resolveEndNode(pathDoc) {
+      if (!pathDoc || !pathDoc.floors || !pathDoc.floors.length) return null;
+      for (let fi = 0; fi < pathDoc.floors.length; fi++) {
+        const flr = pathDoc.floors[fi];
+        for (const [nid, node] of Object.entries(flr.nodes || {})) {
+          if (node.type === 'boss_end') return { floorIdx: fi, nodeId: nid, auto: false };
+        }
+      }
+      // Auto-detect: last node on the topmost/last floor
+      const lastFi = pathDoc.floors.length - 1;
+      const segs = parseFloorPathString(pathDoc.floors[lastFi].pathString);
+      if (!segs.length) return null;
+      return { floorIdx: lastFi, nodeId: segs[segs.length - 1].nodeId, auto: true };
+    }
+
+    function resetRunLoadout() {
+      state.stepDist = 0;
+      state.run = {
+        level: 1,
+        exp: 0,
+        nextExp: 50,
+        potions: 2,
+        weapon: { name: 'Rusty Blade', atk: 0 },
+        visitedNodes: new Set(),
+        partyStats: [
+          { name: 'Fighter', hp: 140, maxHp: 140, mp: 10, cls: 'fighter', color: '#ef4444' },
+          { name: 'Knight', hp: 180, maxHp: 180, mp: 20, cls: 'knight', color: '#eab308' },
+          { name: 'White Mage', hp: 110, maxHp: 110, mp: 60, cls: 'white', color: '#f8fafc' },
+          { name: 'Black Mage', hp: 100, maxHp: 100, mp: 70, cls: 'black', color: '#6366f1' }
+        ]
+      };
+      updateRunHud();
+    }
+
+    function updateRunHud() {
+      if (!state.run) return;
+      document.getElementById('hudLevel').textContent = `Lv ${state.run.level} • EXP ${state.run.exp}/${state.run.nextExp}`;
+      document.getElementById('hudPotions').textContent = `Potions: ${state.run.potions}`;
+      document.getElementById('hudWeapon').textContent = `Weapon: ${state.run.weapon.name} (+${state.run.weapon.atk} ATK)`;
+
+      if (state.activePath) {
+        let totalNodes = 0;
+        state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
+        const visited = state.run.visitedNodes ? state.run.visitedNodes.size : 0;
+        document.getElementById('hudProgress').textContent = `Nodes: ${visited}/${totalNodes}`;
+        document.getElementById('hudProgressBar').style.width = `${totalNodes ? Math.min(100, Math.round((visited / totalNodes) * 100)) : 0}%`;
+        const end = resolveEndNode(state.activePath);
+        document.getElementById('hudBossInfo').textContent = end ? `Boss: F${end.floorIdx + 1} ${end.nodeId}${end.auto ? ' (Auto)' : ''}` : 'Boss: —';
+      }
+    }
+
+    function buildFloor3D(pathDoc, floorIdx, isNewVisit = false) {
+      if (isNewVisit || !state.run) resetRunLoadout();
+      while (dungeonGroup.children.length) dungeonGroup.remove(dungeonGroup.children[0]);
+      clickableMeshes = [];
+      stairMeshes = [];
+      bossMeshes = [];
+      buildProjected2DMap(parseFloorPathString(pathDoc.floors[floorIdx].pathString));
+      buildDoomWalls();
+      state.activePath = pathDoc;
+      state.activeFloorIdx = floorIdx;
+      const floor = pathDoc.floors[floorIdx];
+      state.activeSegments = parseFloorPathString(floor.pathString);
+      state.currentRoomIdx = 0;
+
+      document.getElementById('activePathString').textContent = floor.pathString;
+      document.getElementById('activeFloorBadge').textContent = `Floor ${floorIdx + 1} / ${pathDoc.floors.length}`;
+      renderFloorButtons();
+
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 });
+      const roomMat = new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.8 });
+      const startMat = new THREE.MeshStandardMaterial({ color: 0x065f46, roughness: 0.8 });
+      const stairMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 });
+      const bossMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, emissive: 0x881337, emissiveIntensity: 0.45, roughness: 0.4 });
+      const endInfo = resolveEndNode(pathDoc);
+
+      // Start Pad (Point A)
+      const startRoom = new THREE.Mesh(new THREE.BoxGeometry(ROOM_HALF * 2, 0.3, ROOM_HALF * 2), startMat);
+      startRoom.position.set(0, -0.15, 0);
+      dungeonGroup.add(startRoom);
+
+      let stairTargetFound = null;
+
+      state.activeSegments.forEach(seg => {
+        addFlushCorridor(seg.start, seg.roomCenter, seg.dir, floorMat);
+
+        const rx = seg.roomCenter.x * TILE, rz = seg.roomCenter.y * TILE;
+        const node = floor.nodes[seg.nodeId];
+        const isBoss = endInfo && endInfo.floorIdx === floorIdx && endInfo.nodeId === seg.nodeId;
+        const isStair = !isBoss && node && (node.type === 'stair_up' || node.type === 'stair_down');
+
+        const roomMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(ROOM_HALF * 2, 0.3, ROOM_HALF * 2),
+          isBoss ? bossMat : isStair ? stairMat : roomMat
+        );
+        roomMesh.position.set(rx, -0.15, rz);
+        dungeonGroup.add(roomMesh);
+
+        if (isBoss) {
+          const bossRing = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.1, 8, 24), bossMat);
+          bossRing.rotation.x = Math.PI / 2;
+          bossRing.position.set(rx, 0.2, rz);
+          dungeonGroup.add(bossRing);
+          const bossAltar = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), bossMat);
+          bossAltar.position.set(rx, 0.9, rz);
+          bossAltar.userData = { nodeId: seg.nodeId };
+          dungeonGroup.add(bossAltar);
+          bossMeshes.push(bossAltar);
+        }
+
+        if (isStair) {
+          const targetFloor = node.type === 'stair_up'
+            ? Math.min(pathDoc.floors.length - 1, floorIdx + 1)
+            : Math.max(0, floorIdx - 1);
+          stairTargetFound = targetFloor;
+          const stepGroup = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.85, 1.3), stairMat);
+          stepGroup.position.set(rx, 0.42, rz);
+          stepGroup.userData = { targetFloor, rx, rz };
+          dungeonGroup.add(stepGroup);
+          stairMeshes.push(stepGroup);
+        }
+
+        if (node && node.bitmapString) {
+          const voxels = inflateBitmapToVoxels(node.bitmapString, 3);
+          const vSize = 0.14;
+          const geo = new THREE.BoxGeometry(vSize, vSize, vSize);
+          const mat = new THREE.MeshStandardMaterial({ roughness: 0.55 });
+          const inst = new THREE.InstancedMesh(geo, mat, voxels.length);
+          const dummy = new THREE.Object3D();
+          const col = new THREE.Color();
+          voxels.forEach((v, i) => {
+            dummy.position.set(v.x * vSize, v.y * vSize, v.z * vSize);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+            inst.setColorAt(i, col.setHex(PALETTE_HEX[v.color]));
+          });
+          inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          inst.position.set(rx, isStair ? 1.05 : 0.45, rz);
+          inst.userData = { nodeId: seg.nodeId };
+          dungeonGroup.add(inst);
+          clickableMeshes.push(inst);
+        }
+      });
+
+      const bossBtn = document.getElementById('btnChallengeBoss');
+      if (endInfo && endInfo.floorIdx === floorIdx) bossBtn.classList.remove('hidden');
+      else bossBtn.classList.add('hidden');
+
+      state.stairTarget = stairTargetFound;
+      const stairBtn = document.getElementById('btnUseStairs');
+      if (stairTargetFound !== null && stairTargetFound !== floorIdx) {
+        stairBtn.classList.remove('hidden');
+        stairBtn.textContent = stairTargetFound > floorIdx ? 'Ascend Stairs (Battle)' : 'Descend Stairs (Battle)';
+      } else {
+        stairBtn.classList.add('hidden');
+      }
+
+      resetPlayerPosition();
+    }
+
+    function triggerBossBattle() {
+      const floor = state.activePath.floors[state.activeFloorIdx];
+      const end = resolveEndNode(state.activePath);
+      const bossNode = end && floor.nodes[end.nodeId] ? floor.nodes[end.nodeId] : Object.values(floor.nodes)[0];
+      startBattle(bossNode ? bossNode.bitmapString : null, () => {
+        if (state.activePath) {
+          state.clearedMap[state.activePath.id] = { clearedAt: Date.now(), level: state.run ? state.run.level : 1 };
+          safeSetStorage('voxelpath_cleared', JSON.stringify(state.clearedMap));
+          renderPathList();
+          showToast(`Dungeon Cleared! Boss of "${state.activePath.title}" defeated!`);
+        }
+      }, true);
+    }
+
+    function triggerStairTransition(targetFloor) {
+      const floor = state.activePath.floors[state.activeFloorIdx];
+      const firstNode = Object.values(floor.nodes)[0];
+      startBattle(firstNode ? firstNode.bitmapString : null, () => {
+        buildFloor3D(state.activePath, targetFloor);
+        showToast(`Teleported to Floor ${targetFloor + 1}!`);
+      });
+    }
+
+    function resetPlayerPosition() {
+      charPos.set(0, 0, 0);
+      const firstSeg = state.activeSegments[0];
+      charYaw = firstSeg ? Math.atan2(-DIR_VECTORS[firstSeg.dir][0], -DIR_VECTORS[firstSeg.dir][1]) : 0;
+      viewCamPos.set(-3.5, 7.0, 7.5);
+      viewYaw = -0.6; viewPitch = -0.5;
+      state.currentRoomIdx = 0;
+      updateHud();
+    }
+
+    function jumpToNextRoom() {
+      if (!state.activeSegments.length) return;
+      const seg = state.activeSegments[state.currentRoomIdx];
+      charPos.set(seg.roomCenter.x * TILE, 0, seg.roomCenter.y * TILE);
+      playTone(440, 0.08);
+      state.currentRoomIdx = (state.currentRoomIdx + 1) % state.activeSegments.length;
+      updateHud();
+    }
+
+    function openNodeModal(nodeId) {
+      if (!state.activePath) return;
+      const floor = state.activePath.floors[state.activeFloorIdx];
+      const node = floor.nodes[nodeId];
+      if (!node) return;
+      playTone(660, 0.12, 'triangle');
+      document.getElementById('modalNodeId').textContent = `Floor ${state.activeFloorIdx + 1} • ${nodeId}`;
+      document.getElementById('modalWordBox').textContent = node.word || node.objectLabel;
+      document.getElementById('modalObjectLabel').textContent = `Object(s): ${node.objectLabel}`;
+      document.getElementById('modalPromptText').textContent = node.promptText;
+      document.getElementById('modalBitmapStr').textContent = node.bitmapString;
+      document.getElementById('landmarkModal').classList.remove('hidden');
+    }
+
+    function updateContextAction() {
+      const btn = document.getElementById('btnContextAction');
+      const lbl = document.getElementById('ctxActionLabel');
+      if (!btn || !lbl || !state.activePath) return;
+
+      const endInfo = resolveEndNode(state.activePath);
+      const floor = state.activePath.floors[state.activeFloorIdx];
+      let next = { mode: 'jump', nodeId: null, targetFloor: null };
+      let bestDist = 3.0;
+
+      state.activeSegments.forEach(seg => {
+        const d = Math.hypot(charPos.x - seg.roomCenter.x * TILE, charPos.z - seg.roomCenter.y * TILE);
+        if (d < bestDist) {
+          bestDist = d;
+          const node = floor.nodes[seg.nodeId];
+          const isBoss = endInfo && endInfo.floorIdx === state.activeFloorIdx && endInfo.nodeId === seg.nodeId;
+          const isStair = !isBoss && node && (node.type === 'stair_up' || node.type === 'stair_down');
+          if (isBoss) {
+            next = { mode: 'boss', nodeId: seg.nodeId, targetFloor: null };
+          } else if (isStair) {
+            const tf = node.type === 'stair_up'
+              ? Math.min(state.activePath.floors.length - 1, state.activeFloorIdx + 1)
+              : Math.max(0, state.activeFloorIdx - 1);
+            next = { mode: 'stairs', nodeId: seg.nodeId, targetFloor: tf };
+          } else {
+            next = { mode: 'read', nodeId: seg.nodeId, targetFloor: null };
+          }
+        }
+      });
+
+      if (next.mode !== nearbyContext.mode || next.nodeId !== nearbyContext.nodeId) {
+        nearbyContext = next;
+        if (next.mode === 'read') {
+          lbl.textContent = 'Read';
+          btn.className = 'absolute bottom-3 left-3 select-none w-16 h-16 rounded-full bg-indigo-600/95 border-2 border-indigo-300 text-white active:scale-95 transition flex flex-col items-center justify-center shadow-xl';
+        } else if (next.mode === 'stairs') {
+          lbl.textContent = 'Stairs';
+          btn.className = 'absolute bottom-3 left-3 select-none w-16 h-16 rounded-full bg-amber-500/95 border-2 border-amber-200 text-slate-950 active:scale-95 transition flex flex-col items-center justify-center shadow-xl';
+        } else if (next.mode === 'boss') {
+          lbl.textContent = 'Boss';
+          btn.className = 'absolute bottom-3 left-3 select-none w-16 h-16 rounded-full bg-rose-600/95 border-2 border-rose-300 text-white active:scale-95 transition flex flex-col items-center justify-center shadow-xl';
+        } else {
+          lbl.textContent = 'Jump';
+          btn.className = 'absolute bottom-3 left-3 select-none w-16 h-16 rounded-full bg-slate-900/90 border-2 border-slate-600 text-slate-200 hover:border-slate-400 active:scale-95 transition flex flex-col items-center justify-center shadow-xl';
+        }
+      }
+    }
+
+    function performContextAction() {
+      if (state.playMode !== 'play') return;
+      if (nearbyContext.mode === 'read' && nearbyContext.nodeId) {
+        openNodeModal(nearbyContext.nodeId);
+      } else if (nearbyContext.mode === 'stairs' && nearbyContext.targetFloor !== null) {
+        triggerStairTransition(nearbyContext.targetFloor);
+      } else if (nearbyContext.mode === 'boss') {
+        triggerBossBattle();
+      } else if (isGrounded) {
+        charVelY = 0.28;
+        isGrounded = false;
+        playTone(340, 0.09, 'triangle');
+      }
+    }
+
+    function updateHud() {
+      if (!state.activePath) return;
+      document.getElementById('hudRoomTitle').textContent = `${state.activePath.title} (F${state.activeFloorIdx + 1})`;
+      document.getElementById('hudCoords').textContent = `${charPos.x.toFixed(1)}, ${charPos.z.toFixed(1)}`;
+    }
+
+    function animateThree() {
+      requestAnimationFrame(animateThree);
+
+      if (state.playMode === 'play') {
+        // Left/Right turns the character; camera stays behind character's back
+        const turnSpeed = 0.045;
+        const moveSpeed = 0.13;
+        if (keysDown['KeyA'] || keysDown['ArrowLeft']) charYaw += turnSpeed;
+        if (keysDown['KeyD'] || keysDown['ArrowRight']) charYaw -= turnSpeed;
+
+        let moveDir = 0;
+        if (keysDown['KeyW'] || keysDown['ArrowUp']) moveDir += 1;
+        if (keysDown['KeyS'] || keysDown['ArrowDown']) moveDir -= 1;
+
+        if (moveDir !== 0) {
+          const fx = -Math.sin(charYaw) * moveSpeed * moveDir;
+          const fz = -Math.cos(charYaw) * moveSpeed * moveDir;
+          // Doom-style 360° 2D raycast against Y-projected map
+          const next = moveWith360Raycast(charPos.x, charPos.z, fx, fz);
+          const movedDist = Math.hypot(next.x - charPos.x, next.z - charPos.z);
+          charPos.x = next.x;
+          charPos.z = next.z;
+          updateHud();
+
+          // Random encounter meter while walking
+          const battleOpen = !document.getElementById('battleOverlay').classList.contains('hidden');
+          if (!battleOpen && movedDist > 0.01) {
+            state.stepDist += movedDist;
+            if (state.stepDist > 6.5 && Math.random() < 0.025) {
+              state.stepDist = 0;
+              const flr = state.activePath.floors[state.activeFloorIdx];
+              const first = Object.values(flr.nodes)[0];
+              startBattle(first ? first.bitmapString : null, () => {});
+            }
+          }
+        }
+
+        // Track visited nodes for progression bar
+        if (state.run && state.run.visitedNodes) {
+          state.activeSegments.forEach(seg => {
+            const d = Math.hypot(charPos.x - seg.roomCenter.x * TILE, charPos.z - seg.roomCenter.y * TILE);
+            if (d < 2.2) {
+              const key = `${state.activeFloorIdx}:${seg.nodeId}`;
+              if (!state.run.visitedNodes.has(key)) {
+                state.run.visitedNodes.add(key);
+                updateRunHud();
+              }
+            }
+          });
+        }
+
+        // Running / Idle limb animation
+        if (playerParts) {
+          if (moveDir !== 0) {
+            runPhase += 0.28;
+            const swing = Math.sin(runPhase) * 0.72;
+            playerParts.legL.rotation.x = swing;
+            playerParts.legR.rotation.x = -swing;
+            playerParts.armL.rotation.x = -swing * 0.85;
+            playerParts.armR.rotation.x = swing * 0.85;
+            playerParts.bodyRoot.position.y = Math.abs(Math.cos(runPhase)) * 0.12;
+            playerParts.bodyRoot.rotation.x = -0.14 * moveDir;
+            playerParts.cape.rotation.x = 0.48 + Math.sin(runPhase * 1.3) * 0.16;
+          } else {
+            runPhase += 0.05;
+            playerParts.legL.rotation.x *= 0.8;
+            playerParts.legR.rotation.x *= 0.8;
+            playerParts.armL.rotation.x *= 0.8;
+            playerParts.armR.rotation.x *= 0.8;
+            playerParts.bodyRoot.position.y = Math.sin(runPhase) * 0.03;
+            playerParts.bodyRoot.rotation.x *= 0.8;
+            playerParts.cape.rotation.x = 0.2 + Math.sin(runPhase) * 0.05;
+          }
+        }
+
+        // Jump gravity physics
+        if (!isGrounded) {
+          charVelY -= 0.022;
+          charPos.y += charVelY;
+          if (charPos.y <= 0) {
+            charPos.y = 0;
+            charVelY = 0;
+            isGrounded = true;
+          }
+        }
+
+        // Update Context-Sensitive Action Button (Read / Stairs / Boss / Jump)
+        updateContextAction();
+
+        playerMesh.position.copy(charPos);
+        playerMesh.rotation.y = charYaw;
+        playerMesh.visible = true;
+
+        // Smooth behind-the-back chase camera following player yaw & gentle pitch
+        const camBackX = charPos.x + Math.sin(charYaw) * 4.0;
+        const camBackZ = charPos.z + Math.cos(charYaw) * 4.0;
+        const camHeight = 2.6 + camPitchOffset * 2.2;
+        camera.position.lerp(new THREE.Vector3(camBackX, camHeight, camBackZ), 0.2);
+        camera.lookAt(charPos.x - Math.sin(charYaw) * 2.2, 1.05 - camPitchOffset * 0.8, charPos.z - Math.cos(charYaw) * 2.2);
+      } else {
+        // View Mode: free inspection camera
+        playerMesh.visible = true;
+        playerMesh.position.copy(charPos);
+        const speed = 0.16;
+        const forward = new THREE.Vector3(-Math.sin(viewYaw), 0, -Math.cos(viewYaw));
+        const right = new THREE.Vector3(Math.cos(viewYaw), 0, -Math.sin(viewYaw));
+        if (keysDown['KeyW'] || keysDown['ArrowUp']) viewCamPos.addScaledVector(forward, speed);
+        if (keysDown['KeyS'] || keysDown['ArrowDown']) viewCamPos.addScaledVector(forward, -speed);
+        if (keysDown['KeyA'] || keysDown['ArrowLeft']) viewCamPos.addScaledVector(right, -speed);
+        if (keysDown['KeyD'] || keysDown['ArrowRight']) viewCamPos.addScaledVector(right, speed);
+        camera.position.copy(viewCamPos);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = viewYaw;
+        camera.rotation.x = viewPitch;
+      }
+
+      updateCameraRayWallCulling();
+
+      const t = performance.now() * 0.0012;
+      clickableMeshes.forEach((m, i) => { m.rotation.y = t + i * 0.7; });
+      renderer.render(scene, camera);
+    }
+
+    // =========================================================
+    // 5. FF4 SIDE-VIEW ATB BATTLE WITH TINY PARTY CHARACTERS
+    // =========================================================
+    let battleTimer = null, battleOnWin = null, battleState = null;
+    const ENEMIES = [
+      { name: 'Miasma Shade', hp: 160, atk: 24, status: 'Venom' },
+      { name: 'Prism Wisp', hp: 140, atk: 20, status: 'Drowse' },
+      { name: 'Cinder Hound', hp: 190, atk: 28, status: 'Scramble' }
+    ];
+
+    function startBattle(landmarkBitmapStr, onWinCallback, isBoss = false) {
+      if (!state.run) resetRunLoadout();
+      battleOnWin = onWinCallback;
+      const template = isBoss
+        ? { name: 'Archon Sovereign', hp: 240, atk: 32, status: 'Scramble' }
+        : ENEMIES[Math.floor(Math.random() * ENEMIES.length)];
+      const scaleLv = state.run.level + state.activeFloorIdx + (isBoss ? 1 : 0);
+      const scaledHp = Math.round(template.hp * (1 + (scaleLv - 1) * 0.28));
+      const scaledAtk = Math.round(template.atk * (1 + (scaleLv - 1) * 0.2));
+
+      battleState = {
+        isBoss,
+        enemy: { name: `${isBoss ? 'BOSS • ' : ''}Lv.${scaleLv} ${template.name}`, hp: scaledHp, maxHp: scaledHp, atk: scaledAtk, status: template.status },
+        landmarkGrid: landmarkBitmapStr ? decodeBitmap16x16(landmarkBitmapStr) : null,
+        activeIdx: null,
+        party: state.run.partyStats.map((m, i) => ({
+          ...m,
+          hp: Math.max(1, m.hp),
+          atb: 25 + i * 12,
+          status: null
+        }))
+      };
+      document.getElementById('battleOverlay').classList.remove('hidden');
+      document.getElementById('battleLog').textContent = `${battleState.enemy.name} ambushes the party!`;
+      renderBattleUI();
+      clearInterval(battleTimer);
+      battleTimer = setInterval(tickBattle, 110);
+    }
+
+    function applyBattleRewards() {
+      // Save party HP/MP back to run
+      battleState.party.forEach((m, i) => {
+        state.run.partyStats[i].hp = Math.max(1, m.hp);
+        state.run.partyStats[i].mp = m.mp;
+      });
+
+      const gainedExp = 28 + (state.run.level + state.activeFloorIdx) * 12;
+      state.run.exp += gainedExp;
+      let rewardMsg = `Victory! +${gainedExp} EXP`;
+
+      if (state.run.exp >= state.run.nextExp) {
+        state.run.exp -= state.run.nextExp;
+        state.run.level++;
+        state.run.nextExp = Math.round(state.run.nextExp * 1.4);
+        state.run.partyStats.forEach(m => {
+          m.maxHp += 20; m.hp = m.maxHp; m.mp += 8;
+        });
+        rewardMsg += ` • LEVEL UP to Lv ${state.run.level}!`;
+      }
+
+      // Random drop: auto-equip stronger weapon, potion, or health heal
+      const roll = Math.random();
+      if (roll < 0.45) {
+        const drop = WEAPON_DROPS[Math.min(WEAPON_DROPS.length - 1, Math.floor(Math.random() * (state.run.level + 1)))];
+        if (drop.atk > state.run.weapon.atk) {
+          state.run.weapon = drop;
+          rewardMsg += ` • Auto-equipped ${drop.name} (+${drop.atk} ATK)!`;
+        } else {
+          state.run.potions++;
+          rewardMsg += ` • Found Potion!`;
+        }
+      } else if (roll < 0.78) {
+        state.run.potions++;
+        rewardMsg += ` • Found Potion!`;
+      } else {
+        state.run.partyStats.forEach(m => { m.hp = Math.min(m.maxHp, m.hp + 40); });
+        rewardMsg += ` • Health Orb (+40 HP)!`;
+      }
+      updateRunHud();
+      return rewardMsg;
+    }
+
+    function tickBattle() {
+      if (!battleState) return;
+      drawSideViewBattle();
+
+      if (battleState.enemy.hp <= 0) {
+        clearInterval(battleTimer);
+        playTone(880, 0.2, 'triangle');
+        const msg = applyBattleRewards();
+        document.getElementById('battleLog').textContent = msg;
+        setTimeout(() => {
+          document.getElementById('battleOverlay').classList.add('hidden');
+          showToast(msg);
+          if (battleOnWin) battleOnWin();
+        }, 1200);
+        return;
+      }
+
+      if (battleState.activeIdx === null) {
+        battleState.party.forEach((m, idx) => {
+          if (m.hp <= 0) return;
+          if (m.status === 'Drowse' && Math.random() < 0.08) m.status = null;
+          m.atb = Math.min(100, m.atb + (m.status === 'Drowse' ? 0 : 4.5));
+          if (m.atb >= 100 && battleState.activeIdx === null) {
+            if (m.status === 'Venom') m.hp = Math.max(1, m.hp - 8);
+            if (m.status === 'Scramble') {
+              m.atb = 0;
+              const ally = battleState.party[Math.floor(Math.random() * 4)];
+              ally.hp = Math.max(0, ally.hp - 14);
+              document.getElementById('battleLog').textContent = `${m.name} is Scrambled and hits ${ally.name}!`;
+            } else {
+              battleState.activeIdx = idx;
+              renderBattleUI();
+            }
+          }
+        });
+      }
+
+      if (Math.random() < 0.045) {
+        const alive = battleState.party.filter(m => m.hp > 0);
+        if (alive.length) {
+          const target = alive[Math.floor(Math.random() * alive.length)];
+          const dmg = battleState.enemy.atk + Math.floor(Math.random() * 8);
+          target.hp = Math.max(0, target.hp - dmg);
+          if (Math.random() < 0.35 && !target.status) target.status = battleState.enemy.status;
+          document.getElementById('battleLog').textContent = `${battleState.enemy.name} strikes ${target.name} for ${dmg}${target.status ? ` (${target.status})` : ''}!`;
+        }
+      }
+      renderBattleUI();
+    }
+
+    function executeBattleAction(type, targetIdx = null) {
+      const m = battleState.party[battleState.activeIdx];
+      if (!m) return;
+
+      // Cure & Potion open a target picker so you can heal yourself OR any ally
+      if ((type === 'cure' || type === 'potion') && targetIdx === null) {
+        if (type === 'cure' && m.mp < 14) {
+          document.getElementById('battleLog').textContent = `${m.name} needs 14 MP for Cure!`;
+          return;
+        }
+        if (type === 'potion' && (!state.run || state.run.potions <= 0)) {
+          document.getElementById('battleLog').textContent = `No Potions left!`;
+          return;
+        }
+        battleState.pendingTargetAction = type;
+        renderBattleUI();
+        return;
+      }
+
+      battleState.pendingTargetAction = null;
+      let msg = '';
+      const wAtk = state.run ? state.run.weapon.atk : 0;
+      const lvBonus = state.run ? (state.run.level - 1) * 4 : 0;
+
+      if (type === 'attack') {
+        const base = m.cls === 'fighter' ? 40 : m.cls === 'knight' ? 32 : 16;
+        const dmg = base + wAtk + lvBonus;
+        battleState.enemy.hp = Math.max(0, battleState.enemy.hp - dmg);
+        msg = `${m.name} attacks for ${dmg} damage!`;
+      } else if (type === 'chakra') {
+        // Self-only heal at reduced MP cost (4 MP)
+        if (m.mp < 4) {
+          document.getElementById('battleLog').textContent = `${m.name} needs 4 MP for Chakra!`;
+          return;
+        }
+        m.mp -= 4;
+        m.hp = Math.min(m.maxHp, m.hp + 35);
+        m.status = null;
+        msg = `${m.name} uses Chakra on self (+35 HP & cleansed, 4 MP)!`;
+      } else if (type === 'cure' && targetIdx !== null) {
+        // Targeted ally/self heal at higher MP cost (14 MP)
+        const target = battleState.party[targetIdx];
+        m.mp -= 14;
+        target.hp = Math.min(target.maxHp, target.hp + 65);
+        target.status = null;
+        msg = `${m.name} casts Cure on ${target.name} (+65 HP & cleansed, 14 MP)!`;
+      } else if (type === 'fire' || type === 'ice' || type === 'bolt') {
+        if (m.mp < 12) {
+          document.getElementById('battleLog').textContent = `${m.name} needs 12 MP for ${type.toUpperCase()}!`;
+          return;
+        }
+        m.mp -= 12;
+        const dmg = 50 + Math.floor(Math.random() * 14);
+        battleState.enemy.hp = Math.max(0, battleState.enemy.hp - dmg);
+        msg = `${m.name} casts ${type.toUpperCase()} for ${dmg} elemental damage!`;
+      } else if (type === 'potion' && targetIdx !== null && state.run && state.run.potions > 0) {
+        // Freely choose self or any teammate
+        const target = battleState.party[targetIdx];
+        state.run.potions--;
+        updateRunHud();
+        target.hp = Math.min(target.maxHp, target.hp + 75);
+        target.status = null;
+        msg = `${m.name} uses Potion on ${target.name} (+75 HP & cleansed)!`;
+      } else if (type === 'guard') {
+        m.hp = Math.min(m.maxHp, m.hp + 12);
+        msg = `${m.name} guards and recovers 12 HP.`;
+      }
+
+      playTone(540, 0.08, 'square');
+      document.getElementById('battleLog').textContent = msg;
+      m.atb = 0;
+      battleState.activeIdx = null;
+      renderBattleUI();
+    }
+
+    function renderBattleUI() {
+      if (!battleState) return;
+      const e = battleState.enemy;
+      document.getElementById('battleEnemyName').textContent = e.name;
+      document.getElementById('enemyHpText').textContent = `${e.hp}/${e.maxHp}`;
+      document.getElementById('enemyHpBar').style.width = `${(e.hp / e.maxHp) * 100}%`;
+
+      const choosing = Boolean(battleState.pendingTargetAction);
+      const cards = document.getElementById('partyCards');
+      cards.innerHTML = '';
+      battleState.party.forEach((m, i) => {
+        const isTurn = battleState.activeIdx === i;
+        const div = document.createElement('div');
+        div.className = `p-2.5 rounded-xl border transition ${
+          choosing
+            ? 'bg-emerald-950/60 border-emerald-400 cursor-pointer hover:bg-emerald-900/60'
+            : isTurn
+              ? 'bg-indigo-600/25 border-indigo-400'
+              : 'bg-slate-950 border-slate-800'
+        }`;
+        div.innerHTML = `
+          <div class="flex items-center justify-between text-xs font-semibold text-white">
+            <span>${m.name}${isTurn && choosing ? ' (Self)' : ''}</span>
+            ${m.status ? `<span class="text-[10px] px-1.5 rounded bg-amber-500/20 text-amber-300">${m.status}</span>` : ''}
+          </div>
+          <div class="mono text-[11px] text-emerald-300 mt-1">HP ${m.hp}/${m.maxHp} • MP ${m.mp}</div>
+          <div class="w-full h-1.5 bg-slate-800 rounded-full mt-1.5 overflow-hidden">
+            <div class="h-full bg-indigo-400 transition-all" style="width:${m.atb}%"></div>
+          </div>
+          ${choosing ? `<div class="text-[10px] text-emerald-300 mt-1 font-medium">Tap to heal ${m.name}</div>` : ''}
+        `;
+        if (choosing) {
+          div.addEventListener('click', () => executeBattleAction(battleState.pendingTargetAction, i));
+        }
+        cards.appendChild(div);
+      });
+
+      const actBox = document.getElementById('battleActions');
+      const turnLbl = document.getElementById('activeTurnLabel');
+      actBox.innerHTML = '';
+
+      if (battleState.activeIdx !== null) {
+        const m = battleState.party[battleState.activeIdx];
+
+        if (choosing) {
+          const actionName = battleState.pendingTargetAction === 'cure' ? 'Cure (14 MP)' : 'Potion';
+          turnLbl.textContent = `Choose target for ${actionName}:`;
+          battleState.party.forEach((ally, idx) => {
+            const b = document.createElement('button');
+            b.className = 'py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white';
+            b.textContent = `${ally.name}${idx === battleState.activeIdx ? ' (Self)' : ''}`;
+            b.addEventListener('click', () => executeBattleAction(battleState.pendingTargetAction, idx));
+            actBox.appendChild(b);
+          });
+          const cancelBtn = document.createElement('button');
+          cancelBtn.className = 'col-span-2 py-1 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.addEventListener('click', () => {
+            battleState.pendingTargetAction = null;
+            renderBattleUI();
+          });
+          actBox.appendChild(cancelBtn);
+          return;
+        }
+
+        turnLbl.textContent = `${m.name}'s Turn!`;
+        const btns = [['attack', 'Attack'], ['guard', 'Guard']];
+        if (m.cls === 'fighter' || m.cls === 'knight' || m.cls === 'white') {
+          btns.push(['chakra', 'Chakra (Self, 4 MP)']);
+        }
+        if (state.run && state.run.potions > 0) {
+          btns.push(['potion', `Potion (${state.run.potions})`]);
+        }
+        if (m.cls === 'white') {
+          btns.push(['cure', 'Cure (Target, 14 MP)']);
+        }
+        if (m.cls === 'black') {
+          btns.push(['fire', 'Fire (12 MP)'], ['ice', 'Ice (12 MP)'], ['bolt', 'Bolt (12 MP)']);
+        }
+        btns.forEach(([k, lbl]) => {
+          const b = document.createElement('button');
+          b.className = `py-1.5 px-2 rounded-lg text-xs font-medium text-white ${
+            k === 'chakra' ? 'bg-teal-600 hover:bg-teal-500' :
+            (k === 'cure' || k === 'potion') ? 'bg-emerald-600 hover:bg-emerald-500' :
+            'bg-indigo-600 hover:bg-indigo-500'
+          }`;
+          b.textContent = lbl;
+          b.addEventListener('click', () => executeBattleAction(k));
+          actBox.appendChild(b);
+        });
+      } else {
+        turnLbl.textContent = 'Filling ATB gauges...';
+      }
+    }
+
+    // FF4 Side-View Battle Stage: Enemy on Left, 4 Tiny Characters on Right, Virtua-style tunnel + 2D landmark behind
+    function drawSideViewBattle() {
+      const c = document.getElementById('battleCanvas');
+      if (!c.width || c.width !== c.clientWidth) { c.width = c.clientWidth; c.height = c.clientHeight; }
+      const ctx = c.getContext('2d');
+      const w = c.width, h = c.height;
+
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#0f172a'); grad.addColorStop(0.48, '#1e1b4b'); grad.addColorStop(1, '#090d16');
+      ctx.fillStyle = grad; ctx.fillRect(0, 0, w, h);
+
+      const horizon = h * 0.48;
+      ctx.strokeStyle = 'rgba(99,102,241,0.3)';
+      ctx.lineWidth = 1.5;
+      for (let i = -8; i <= 8; i++) {
+        ctx.beginPath(); ctx.moveTo(w / 2 + i * 25, horizon); ctx.lineTo(w / 2 + i * 115, h); ctx.stroke();
+      }
+      for (let r = 1; r <= 5; r++) {
+        const y = horizon + Math.pow(r / 5, 1.7) * (h - horizon);
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      }
+
+      // 2D Landmark picture in background center
+      if (battleState && battleState.landmarkGrid) {
+        const px = 5, ox = w / 2 - 40, oy = horizon - 88;
+        const cols = [null, '#6366f1', '#f59e0b', '#475569'];
+        for (let y = 0; y < 16; y++) {
+          for (let x = 0; x < 16; x++) {
+            const v = battleState.landmarkGrid[y * 16 + x];
+            if (!v) continue;
+            ctx.fillStyle = cols[v];
+            ctx.fillRect(ox + x * px, oy + y * px, px - 1, px - 1);
+          }
+        }
+      }
+
+      // LEFT SIDE: Enemy sprite
+      const bob = Math.sin(performance.now() * 0.005) * 6;
+      const ex = w * 0.24, ey = horizon + 24 + bob;
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      ctx.moveTo(ex, ey - 28); ctx.lineTo(ex + 30, ey + 10);
+      ctx.lineTo(ex, ey + 48); ctx.lineTo(ex - 30, ey + 10);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(ex - 10, ey, 6, 6); ctx.fillRect(ex + 4, ey, 6, 6);
+
+      // RIGHT SIDE: 4 Tiny FF4-style Characters lined up vertically (step forward on active turn)
+      if (battleState) {
+        battleState.party.forEach((m, i) => {
+          const isTurn = battleState.activeIdx === i;
+          const cx = w * 0.76 - (isTurn ? 28 : 0) + (i % 2) * 14;
+          const cy = horizon + 8 + i * 32;
+          // Tiny pixel-style character (head + tunic + weapon dot)
+          ctx.fillStyle = m.hp > 0 ? m.color : '#334155';
+          ctx.fillRect(cx, cy, 16, 18); // body
+          ctx.fillStyle = '#fde68a';
+          ctx.fillRect(cx + 3, cy - 10, 10, 10); // head
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(cx - 5, cy + 4, 5, 5); // facing left toward enemy
+        });
+      }
+    }
+
+    // =========================================================
+    // 6. CREATOR JOYSTICK, SAT CHECK & FLOOR BUILDER
+    // =========================================================
+    function currentCreatorFloor() {
+      return state.creatorFloors[state.creatorFloorIdx];
+    }
+
+    function updateJoystickUI() {
+      const [dx, dy] = DIR_VECTORS[state.joyDir];
+      document.getElementById('joystickKnob').style.transform = `translate(${dx * 36}px, ${dy * 36}px)`;
+      document.getElementById('joyDirLabel').textContent = `${state.joyDir}: ${DIR_NAMES[state.joyDir]}`;
+      document.getElementById('joyDistVal').textContent = state.joyDist;
+
+      const floor = currentCreatorFloor();
+      const sat = backwardSATCheck(floor.shapes, floor.curX, floor.curY, state.joyDir, state.joyDist);
+      const statusEl = document.getElementById('tunnelCollisionStatus');
+      if (sat.valid) {
+        statusEl.className = 'text-xs px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
+        statusEl.textContent = `SAT Clear! Ends at (${sat.endX}, ${sat.endY}).`;
+      } else {
+        statusEl.className = 'text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300';
+        statusEl.textContent = sat.reason;
+      }
+      drawCreator2DPreview();
+    }
+
+    function renderBitmapEditor() {
+      const gridEl = document.getElementById('bitmapGrid');
+      gridEl.innerHTML = '';
+      const colors = ['bg-slate-950', 'bg-indigo-500', 'bg-amber-400', 'bg-slate-600'];
+      for (let i = 0; i < 256; i++) {
+        const cell = document.createElement('div');
+        cell.className = `pixel-cell ${colors[state.draftGrid[i]]}`;
+        cell.addEventListener('click', () => {
+          state.draftGrid[i] = state.activeBrush;
+          renderBitmapEditor();
+        });
+        gridEl.appendChild(cell);
+      }
+      document.getElementById('draftBitmapStr').value = encodeBitmap16x16(state.draftGrid);
+    }
+
+    function drawCreator2DPreview() {
+      const floor = currentCreatorFloor();
+      const canvas = document.getElementById('preview2D');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const pathStr = 'v1|' + floor.segments.map(s => `${s.dist}:${s.dir}:${s.nodeId}`).join('|');
+      document.getElementById('draftPathOutput').textContent = pathStr;
+      document.getElementById('creatorFloorLabel').textContent = `Floor ${state.creatorFloorIdx + 1} / ${state.creatorFloors.length}`;
+
+      const segs = parseFloorPathString(pathStr);
+      const pts = [{ x: 0, y: 0 }, ...segs.map(s => s.roomCenter)];
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      const minX = Math.min(...xs) - 3, maxX = Math.max(...xs) + 3;
+      const minY = Math.min(...ys) - 3, maxY = Math.max(...ys) + 3;
+      const scale = Math.min(canvas.width / (maxX - minX || 1), canvas.height / (maxY - minY || 1));
+      const toX = x => (x - minX) * scale;
+      const toY = y => (y - minY) * scale;
+
+      ctx.strokeStyle = '#6366f1'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(toX(0), toY(0));
+      segs.forEach(s => ctx.lineTo(toX(s.roomCenter.x), toY(s.roomCenter.y)));
+      ctx.stroke();
+
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(toX(0) - 6, toY(0) - 6, 12, 12);
+
+      segs.forEach(s => {
+        const n = floor.nodes[s.nodeId];
+        ctx.fillStyle = n && n.type === 'boss_end' ? '#e11d48' : n && n.type !== 'room' ? '#f59e0b' : '#6366f1';
+        ctx.fillRect(toX(s.roomCenter.x) - 6, toY(s.roomCenter.y) - 6, 12, 12);
+      });
+
+      const list = document.getElementById('draftNodesList');
+      list.innerHTML = '';
+      floor.segments.forEach(s => {
+        const n = floor.nodes[s.nodeId];
+        const row = document.createElement('div');
+        row.className = 'flex items-center justify-between bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs';
+        row.innerHTML = `<span class="mono text-indigo-400">${s.nodeId}</span><span class="text-white font-medium">${n ? n.word : ''}</span><span class="text-[11px] text-slate-400">${n ? n.type : ''}</span>`;
+        list.appendChild(row);
+      });
+    }
+
+    // =========================================================
+    // 7. FIREBASE, EXTERNAL FILE SAVE/OPEN & SEED DATA
+    // =========================================================
+    async function connectFirebase(configObj) {
+      const base = 'https://www.gstatic.com/firebasejs/11.0.2/';
+      const { initializeApp } = await import(base + 'firebase-app.js');
+      const { getAuth, signInAnonymously } = await import(base + 'firebase-auth.js');
+      const { getFirestore, collection, getDocs, doc, setDoc, getDoc, addDoc } = await import(base + 'firebase-firestore.js');
+      const { getAI, getGenerativeModel, GoogleAIBackend } = await import(base + 'firebase-ai.js');
+
+      const app = initializeApp(configObj);
+      const auth = getAuth(app);
+      await signInAnonymously(auth);
+      state.fb = { auth, db: getFirestore(app), ai: getAI(app, { backend: new GoogleAIBackend() }), collection, getDocs, doc, setDoc, getDoc, addDoc, getGenerativeModel };
+      state.firebaseConnected = true;
+      document.getElementById('modeBadge').textContent = `Firebase Live (${auth.currentUser.uid.slice(0, 6)})`;
+      await loadPaths();
+      showToast('Connected to Firebase!');
+    }
+
+    function seedDemoPaths() {
+      const s1 = synthesizeFromDescription('Lantern', 'A glowing golden lantern at the east turn.');
+      const s2 = synthesizeFromDescription('Twin Keys', 'Two brass keys guarding the NE stairwell.');
+      const s3 = synthesizeFromDescription('Crystal', 'A floating blue crystal on Floor 2.');
+
+      const demo = {
+        id: 'demo-tower',
+        title: 'Velvet Spire (2 Floors)',
+        floors: [
+          {
+            floorIndex: 0,
+            pathString: 'v1|3:2:n0|3:1:n1',
+            nodes: {
+              n0: { word: s1.word, objectLabel: s1.objLabel, promptText: 'A glowing golden lantern at the east turn.', bitmapString: encodeBitmap16x16(s1.grid), type: 'room' },
+              n1: { word: s2.word, objectLabel: s2.objLabel, promptText: 'Two brass keys guarding the NE stairwell up.', bitmapString: encodeBitmap16x16(s2.grid), type: 'stair_up' }
+            }
+          },
+          {
+            floorIndex: 1,
+            pathString: 'v1|3:6:n0|3:7:n1',
+            nodes: {
+              n0: { word: 'Stairs Down', objectLabel: 'key', promptText: 'Stairwell back to Floor 1.', bitmapString: encodeBitmap16x16(s2.grid), type: 'stair_down' },
+              n1: { word: s3.word, objectLabel: s3.objLabel, promptText: 'A floating blue crystal on Floor 2.', bitmapString: encodeBitmap16x16(s3.grid), type: 'room' }
+            }
+          }
+        ]
+      };
+      state.paths = [demo];
+      const saved = safeGetStorage('voxelpath_v2_paths');
+      if (saved) { try { state.paths = JSON.parse(saved); } catch (_) {} }
+      renderPathList();
+      buildFloor3D(state.paths[0], 0, true);
+    }
+
+    async function loadPaths() {
+      if (!state.firebaseConnected) return seedDemoPaths();
+      const snap = await state.fb.getDocs(state.fb.collection(state.fb.db, 'paths'));
+      state.paths = [];
+      snap.forEach(d => state.paths.push({ id: d.id, ...d.data() }));
+      if (!state.paths.length) seedDemoPaths();
+      else { renderPathList(); buildFloor3D(state.paths[0], 0, true); }
+    }
+
+    function renderPathList() {
+      const list = document.getElementById('pathList');
+      document.getElementById('pathCount').textContent = state.paths.length;
+      list.innerHTML = '';
+      state.paths.forEach(p => {
+        const btn = document.createElement('button');
+        const active = state.activePath && state.activePath.id === p.id;
+        btn.className = `w-full text-left p-2.5 rounded-lg border transition ${active ? 'bg-indigo-600/20 border-indigo-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`;
+        const cleared = state.clearedMap[p.id];
+        btn.innerHTML = `<div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold truncate">${p.title}</span>${cleared ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">CLEARED</span>' : ''}</div><div class="mono text-[10px] text-slate-400 mt-0.5">${p.floors.length} floor(s)</div>`;
+        btn.addEventListener('click', () => { buildFloor3D(p, 0, true); renderPathList(); });
+        list.appendChild(btn);
+      });
+    }
+
+    function renderFloorButtons() {
+      const box = document.getElementById('floorButtons');
+      box.innerHTML = '';
+      state.activePath.floors.forEach((_, idx) => {
+        const b = document.createElement('button');
+        b.className = `px-2.5 py-1 rounded text-xs font-medium ${idx === state.activeFloorIdx ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`;
+        b.textContent = `F${idx + 1}`;
+        b.addEventListener('click', () => buildFloor3D(state.activePath, idx));
+        box.appendChild(b);
+      });
+    }
+
+    // =========================================================
+    // 8. EVENT WIRING
+    // =========================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      if (window.lucide) lucide.createIcons();
+      initThree();
+      const savedCleared = safeGetStorage('voxelpath_cleared');
+      if (savedCleared) { try { state.clearedMap = JSON.parse(savedCleared); } catch (_) {} }
+      seedDemoPaths();
+      renderBitmapEditor();
+      updateJoystickUI();
+
+      // Main Tabs
+      document.getElementById('tabPlayer').addEventListener('click', () => {
+        document.getElementById('viewPlayer').classList.remove('hidden');
+        document.getElementById('viewCreator').classList.add('hidden');
+        document.getElementById('tabPlayer').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition';
+        document.getElementById('tabCreator').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition';
+      });
+      document.getElementById('tabCreator').addEventListener('click', () => {
+        document.getElementById('viewCreator').classList.remove('hidden');
+        document.getElementById('viewPlayer').classList.add('hidden');
+        document.getElementById('tabCreator').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition';
+        document.getElementById('tabPlayer').className = 'px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition';
+      });
+
+      // Play Mode vs View Mode Toggle
+      const setPlayMode = (mode) => {
+        state.playMode = mode;
+        document.getElementById('btnModePlay').className = `px-2.5 py-1 rounded-md text-[11px] font-medium transition ${mode === 'play' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`;
+        document.getElementById('btnModeView').className = `px-2.5 py-1 rounded-md text-[11px] font-medium transition ${mode === 'view' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`;
+        document.getElementById('viewportHint').innerHTML = mode === 'play'
+          ? 'Play Mode: <span class="text-white font-medium">A/D or ◀/▶</span> turns character • <span class="text-white font-medium">W/S or ▲/▼</span> walks platforms'
+          : 'View Mode: Drag to orbit • WASD/Arrows to pan freely • Click voxel or stairs';
+      };
+      document.getElementById('btnModePlay').addEventListener('click', () => setPlayMode('play'));
+      document.getElementById('btnModeView').addEventListener('click', () => setPlayMode('view'));
+
+      // External File Export (Tiny JSON) & Import
+      document.getElementById('btnExportFile').addEventListener('click', () => {
+        if (!state.activePath) return;
+        const compact = JSON.stringify({ title: state.activePath.title, floors: state.activePath.floors });
+        const blob = new Blob([compact], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${state.activePath.title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.vpath.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`Saved external file (${compact.length} bytes)!`);
+      });
+
+      document.getElementById('inputImportFile').addEventListener('change', e => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const data = JSON.parse(reader.result);
+            if (!data.floors || !Array.isArray(data.floors)) throw new Error('Invalid dungeon file.');
+            const docObj = { id: 'file-' + Date.now(), title: data.title || file.name, floors: data.floors };
+            state.paths.unshift(docObj);
+            renderPathList();
+            buildFloor3D(docObj, 0, true);
+            showToast(`Loaded "${docObj.title}" from file!`);
+          } catch (err) {
+            showToast('Failed to open file: ' + err.message);
+          }
+        };
+        reader.readAsText(file);
+      });
+
+      // Movement & Controls
+      window.addEventListener('keydown', e => { keysDown[e.code] = true; });
+      window.addEventListener('keyup', e => { keysDown[e.code] = false; });
+      const bindPad = (id, code) => {
+        const el = document.getElementById(id);
+        el.addEventListener('pointerdown', () => { keysDown[code] = true; playTone(220, 0.04); });
+        el.addEventListener('pointerup', () => { keysDown[code] = false; });
+        el.addEventListener('pointerleave', () => { keysDown[code] = false; });
+      };
+      document.getElementById('btnContextAction').addEventListener('click', performContextAction);
+      window.addEventListener('keydown', e => {
+        if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
+          e.preventDefault();
+          performContextAction();
+        }
+      });
+      bindPad('padUp', 'KeyW'); bindPad('padDown', 'KeyS');
+      bindPad('padLeft', 'KeyA'); bindPad('padRight', 'KeyD');
+
+      document.getElementById('btnNextRoom').addEventListener('click', jumpToNextRoom);
+      document.getElementById('btnResetPos').addEventListener('click', resetPlayerPosition);
+      document.getElementById('btnUseStairs').addEventListener('click', () => {
+        if (state.stairTarget !== null) triggerStairTransition(state.stairTarget);
+      });
+      document.getElementById('btnChallengeBoss').addEventListener('click', triggerBossBattle);
+      document.getElementById('wallTexSelect').addEventListener('change', e => {
+        state.wallStyle = e.target.value;
+        buildDoomWalls();
+        showToast(`Wall texture: ${state.wallStyle}`);
+      });
+      document.getElementById('btnTestBattle').addEventListener('click', () => {
+        const flr = state.activePath.floors[state.activeFloorIdx];
+        const first = Object.values(flr.nodes)[0];
+        startBattle(first ? first.bitmapString : null, () => showToast('Battle won!'));
+      });
+      document.getElementById('btnMute').addEventListener('click', () => {
+        state.muted = !state.muted;
+        showToast(state.muted ? 'Sound muted' : 'Sound enabled');
+      });
+
+      // Auto-Path Mode & Fast/Long toggle
+      document.getElementById('autoModeSelect').addEventListener('change', e => {
+        document.getElementById('autoNodeCount').classList.toggle('hidden', e.target.value !== 'long');
+      });
+      document.getElementById('btnAutoPath').addEventListener('click', () => {
+        const mode = document.getElementById('autoModeSelect').value;
+        const targetCount = mode === 'fast' ? 4 : Math.max(2, Math.min(14, Number(document.getElementById('autoNodeCount').value) || 7));
+        try {
+          autoPathFloor(currentCreatorFloor(), targetCount, mode === 'fast');
+          updateJoystickUI();
+          playTone(720, 0.1);
+          showToast(`Auto-pathed ${targetCount} rooms via Backward SAT (existing nodes preserved)!`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+
+      // Joystick Dragging
+      const joyBase = document.getElementById('joystickBase');
+      let joyDrag = false;
+      const updateJoyFromEvent = e => {
+        const rect = joyBase.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+        const dx = e.clientX - cx, dy = e.clientY - cy;
+        if (Math.hypot(dx, dy) < 10) return;
+        let deg = (Math.atan2(dy, dx) * 180 / Math.PI + 90 + 360) % 360;
+        state.joyDir = Math.round(deg / 45) % 8;
+        updateJoystickUI();
+      };
+      joyBase.addEventListener('pointerdown', e => { joyDrag = true; updateJoyFromEvent(e); });
+      window.addEventListener('pointermove', e => { if (joyDrag) updateJoyFromEvent(e); });
+      window.addEventListener('pointerup', () => { joyDrag = false; });
+
+      document.getElementById('joyDistSlider').addEventListener('input', e => {
+        state.joyDist = Number(e.target.value);
+        updateJoystickUI();
+      });
+
+      const setNodeType = (t) => {
+        state.pendingNodeType = t;
+        document.getElementById('btnTypeRoom').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t === 'room' ? 'bg-indigo-600 text-white border-indigo-400' : 'bg-slate-800 text-slate-300 border-slate-700'}`;
+        document.getElementById('btnTypeStairUp').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t === 'stair_up' ? 'bg-amber-500 text-slate-950 border-amber-300' : 'bg-slate-800 text-amber-300 border-amber-500/40'}`;
+        document.getElementById('btnTypeStairDown').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t === 'stair_down' ? 'bg-sky-500 text-slate-950 border-sky-300' : 'bg-slate-800 text-sky-300 border-sky-500/40'}`;
+        document.getElementById('btnTypeBossEnd').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t === 'boss_end' ? 'bg-rose-600 text-white border-rose-400' : 'bg-slate-800 text-rose-300 border-rose-500/40'}`;
+      };
+      document.getElementById('btnTypeRoom').addEventListener('click', () => setNodeType('room'));
+      document.getElementById('btnTypeStairUp').addEventListener('click', () => setNodeType('stair_up'));
+      document.getElementById('btnTypeStairDown').addEventListener('click', () => setNodeType('stair_down'));
+      document.getElementById('btnTypeBossEnd').addEventListener('click', () => setNodeType('boss_end'));
+
+      const showStep1 = () => {
+        document.getElementById('stepTunnelPanel').classList.remove('hidden');
+        document.getElementById('stepNodePanel').classList.add('hidden');
+        document.getElementById('stepBadge1').className = 'px-2 py-0.5 rounded bg-indigo-600 text-white font-medium';
+        document.getElementById('stepBadge2').className = 'px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-medium';
+      };
+      const showStep2 = () => {
+        document.getElementById('stepTunnelPanel').classList.add('hidden');
+        document.getElementById('stepNodePanel').classList.remove('hidden');
+        document.getElementById('stepBadge1').className = 'px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-medium';
+        document.getElementById('stepBadge2').className = 'px-2 py-0.5 rounded bg-indigo-600 text-white font-medium';
+      };
+
+      document.getElementById('btnNewBox').addEventListener('click', showStep1);
+      document.getElementById('btnConfirmTunnel').addEventListener('click', () => {
+        const floor = currentCreatorFloor();
+        const sat = backwardSATCheck(floor.shapes, floor.curX, floor.curY, state.joyDir, state.joyDist);
+        if (!sat.valid) return showToast(sat.reason);
+        state.pendingPlacement = sat;
+        showStep2();
+      });
+
+      document.getElementById('btnReadDescription').addEventListener('click', () => {
+        const res = synthesizeFromDescription(
+          document.getElementById('inputWordBox').value,
+          document.getElementById('inputDescription').value
+        );
+        document.getElementById('inputWordBox').value = res.word;
+        document.getElementById('inputObjectLabel').value = res.objLabel;
+        state.draftGrid = res.grid;
+        renderBitmapEditor();
+        playTone(580, 0.08);
+      });
+
+      document.querySelectorAll('.pal-btn').forEach(b => {
+        b.addEventListener('click', () => { state.activeBrush = Number(b.dataset.color); });
+      });
+
+      document.getElementById('btnCopyQr').addEventListener('click', () => {
+        const val = document.getElementById('draftBitmapStr').value;
+        try { navigator.clipboard.writeText(val); } catch (_) {
+          const inp = document.getElementById('draftBitmapStr'); inp.select(); document.execCommand('copy');
+        }
+        showToast('Copied G16B2 bitmap string!');
+      });
+
+      document.getElementById('btnCommitNode').addEventListener('click', () => {
+        if (!state.pendingPlacement) return showToast('Pick a tunnel first.');
+        const floor = currentCreatorFloor();
+        const nodeId = `n${floor.segments.length}`;
+        const word = document.getElementById('inputWordBox').value.trim() || 'Landmark';
+        const objectLabel = document.getElementById('inputObjectLabel').value.trim() || 'relic';
+        const promptText = document.getElementById('inputDescription').value.trim() || word;
+        const bitmapString = document.getElementById('draftBitmapStr').value;
+
+        floor.shapes.push({ poly: state.pendingPlacement.desiredTunnel });
+        floor.shapes.push({ poly: state.pendingPlacement.desiredNode });
+        floor.curX = state.pendingPlacement.endX;
+        floor.curY = state.pendingPlacement.endY;
+        floor.segments.push({ dist: state.joyDist, dir: state.joyDir, nodeId });
+        floor.nodes[nodeId] = { word, objectLabel, promptText, bitmapString, type: state.pendingNodeType };
+
+        if (state.pendingNodeType === 'stair_up' && state.creatorFloorIdx === state.creatorFloors.length - 1) {
+          state.creatorFloors.push({ floorIndex: state.creatorFloors.length, segments: [], nodes: {}, shapes: [{ poly: makeSquarePoly(0, 0, 0.55) }], curX: 0, curY: 0 });
+        }
+
+        state.pendingPlacement = null;
+        setNodeType('room');
+        showStep1();
+        updateJoystickUI();
+        playTone(660, 0.08);
+        showToast(`Added ${nodeId} (${word})!`);
+      });
+
+      document.getElementById('btnPrevFloor').addEventListener('click', () => {
+        if (state.creatorFloorIdx > 0) { state.creatorFloorIdx--; updateJoystickUI(); }
+      });
+      document.getElementById('btnNextFloor').addEventListener('click', () => {
+        if (state.creatorFloorIdx < state.creatorFloors.length - 1) { state.creatorFloorIdx++; updateJoystickUI(); }
+        else {
+          state.creatorFloors.push({ floorIndex: state.creatorFloors.length, segments: [], nodes: {}, shapes: [{ poly: makeSquarePoly(0, 0, 0.55) }], curX: 0, curY: 0 });
+          state.creatorFloorIdx = state.creatorFloors.length - 1;
+          updateJoystickUI();
+        }
+      });
+
+      document.getElementById('btnSavePath').addEventListener('click', async () => {
+        const title = document.getElementById('inputPathTitle').value.trim() || `Dungeon #${state.paths.length + 1}`;
+        const floorsOut = state.creatorFloors
+          .filter(f => f.segments.length > 0)
+          .map((f, idx) => ({
+            floorIndex: idx,
+            pathString: 'v1|' + f.segments.map(s => `${s.dist}:${s.dir}:${s.nodeId}`).join('|'),
+            nodes: f.nodes
+          }));
+        if (!floorsOut.length) return showToast('Add or auto-path at least one node first.');
+        const docObj = { title, floors: floorsOut, ownerUid: state.firebaseConnected ? state.fb.auth.currentUser.uid : 'local' };
+
+        if (state.firebaseConnected && state.user) {
+          const ref = await state.fb.addDoc(state.fb.collection(state.fb.db, 'paths'), docObj);
+          docObj.id = ref.id;
+          showToast('Saved to Firebase Cloud!');
+        } else {
+          docObj.id = 'local-' + Date.now();
+          state.paths.unshift(docObj);
+          safeSetStorage('voxelpath_v2_paths', JSON.stringify(state.paths));
+          showToast('Saved locally! (Use Save File for external export)');
+        }
+        renderPathList();
+        buildFloor3D(docObj, 0, true);
+      });
+
+      // Initialize floor 0's start shape
+      state.creatorFloors[0].shapes = [{ poly: makeSquarePoly(0, 0, 0.55) }];
+
+      // Modals & Optional Cloud Auth
+      document.getElementById('closeLandmarkModal').addEventListener('click', () => document.getElementById('landmarkModal').classList.add('hidden'));
+      document.getElementById('btnAuth').addEventListener('click', () => document.getElementById('authModal').classList.remove('hidden'));
+      document.getElementById('closeAuthModal').addEventListener('click', () => document.getElementById('authModal').classList.add('hidden'));
+      document.getElementById('btnFirebase').addEventListener('click', () => document.getElementById('firebaseModal').classList.remove('hidden'));
+      document.getElementById('closeFirebaseModal').addEventListener('click', () => document.getElementById('firebaseModal').classList.add('hidden'));
+
+      document.getElementById('btnDoRegister').addEventListener('click', async () => {
+        const u = document.getElementById('authUser').value.trim(), p = document.getElementById('authPass').value;
+        if (!u || !p) return showToast('Enter username and password.');
+        const b = new Uint8Array(16); crypto.getRandomValues(b);
+        const salt = Array.from(b).map(x => x.toString(16).padStart(2, '0')).join('');
+        const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(p), 'PBKDF2', false, ['deriveBits']);
+        const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: b, iterations: 60000, hash: 'SHA-256' }, km, 256);
+        const passwordHash = Array.from(new Uint8Array(bits)).map(x => x.toString(16).padStart(2, '0')).join('');
+        if (state.firebaseConnected) {
+          await state.fb.setDoc(state.fb.doc(state.fb.db, 'users', u), { username: u, salt, passwordHash, ownerUid: state.fb.auth.currentUser.uid });
+        } else {
+          safeSetStorage(`voxel_user_${u}`, JSON.stringify({ username: u, salt, passwordHash }));
+        }
+        state.user = u; document.getElementById('authLabel').textContent = u;
+        document.getElementById('authModal').classList.add('hidden');
+        showToast(`Registered ${u} for cloud saves!`);
+      });
+
+      document.getElementById('btnDoLogin').addEventListener('click', async () => {
+        const u = document.getElementById('authUser').value.trim(), p = document.getElementById('authPass').value;
+        if (!u || !p) return showToast('Enter username and password.');
+        let rec = null;
+        if (state.firebaseConnected) {
+          const snap = await state.fb.getDoc(state.fb.doc(state.fb.db, 'users', u));
+          if (snap.exists()) rec = snap.data();
+        } else {
+          const raw = safeGetStorage(`voxel_user_${u}`);
+          if (raw) rec = JSON.parse(raw);
+        }
+        if (!rec) return showToast('User not found.');
+        const saltBytes = new Uint8Array(rec.salt.match(/.{2}/g).map(h => parseInt(h, 16)));
+        const km = await crypto.subtle.importKey('raw', new TextEncoder().encode(p), 'PBKDF2', false, ['deriveBits']);
+        const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: saltBytes, iterations: 60000, hash: 'SHA-256' }, km, 256);
+        const check = Array.from(new Uint8Array(bits)).map(x => x.toString(16).padStart(2, '0')).join('');
+        if (check !== rec.passwordHash) return showToast('Invalid password.');
+        state.user = u; document.getElementById('authLabel').textContent = u;
+        document.getElementById('authModal').classList.add('hidden');
+        showToast(`Signed in as ${u}`);
+      });
+
+      document.getElementById('btnConnectFirebase').addEventListener('click', async () => {
+        try {
+          await connectFirebase(JSON.parse(document.getElementById('firebaseConfigInput').value));
+          document.getElementById('firebaseModal').classList.add('hidden');
+        } catch (err) { showToast('Connection failed: ' + err.message); }
+      });
+      document.getElementById('btnUseDemo').addEventListener('click', () => {
+        document.getElementById('firebaseModal').classList.add('hidden');
+        showToast('Running in Local Mode');
+      });
+    });
+  </script>
+</body>
+</html>
