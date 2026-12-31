@@ -1,0 +1,1975 @@
+<!--
+================================================================================
+LOCI_DUNGEON_SCHEMA_V1 (Method of the Loci — Embedded AI Prompt Specification)
+================================================================================
+Attach this HTML file (or loci_dungeon_schema.json) to any LLM prompt to build
+a playable Loci Dungeon JSON from natural language.
+
+Output ONLY valid JSON matching this structure:
+{
+  "title": "string",
+  "floors": [
+    {
+      "floorIndex": 0,
+      "pathString": "v1|3:2:n0|3:0:n1|4:6:n2",
+      "nodes": {
+        "n0": {
+          "word": "Short anchor keyword",
+          "objectLabel": "lantern | key | sword | crystal | chalice | relic",
+          "promptText": "Fact, cue, or mnemonic description shown on inspection",
+          "bitmapString": "Optional G16B2:<base64> (omit to auto-synthesize)",
+          "type": "room | stair_up | stair_down | boss_end"
+        }
+      }
+    }
+  ]
+}
+
+Rules for pathString ("v1|dist:dir:nodeId|..."):
+  - dist: 2 to 6 (corridor length)
+  - dir:  0=N [0,-1], 1=NE [1,-1], 2=E [1,0], 3=SE [1,1],
+          4=S [0,1],  5=SW [-1,1], 6=W [-1,0], 7=NW [-1,-1]
+  - Collision detection is NOT required from the LLM. The Loci Dungeon
+    Constructor includes a built-in SAT Intersection Corrector that highlights
+    and automatically reroutes overlapping corridors/nodes while keeping all
+    signpost data intact.
+================================================================================
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loci Dungeon — Method of the Loci (3D Play, SAT Corrector & FF4 Battle)</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    body { font-family: 'Inter', system-ui, sans-serif; background: #090d16; color: #e2e8f0; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    canvas { display: block; outline: none; }
+    .pixel-cell { width: 14px; height: 14px; border-radius: 2px; cursor: pointer; transition: transform 0.08s; }
+    .pixel-cell:hover { transform: scale(1.15); }
+    @media (max-width: 640px) { .pixel-cell { width: 12px; height: 12px; } }
+    .joystick-pad { touch-action: none; user-select: none; }
+    #threeContainer canvas { touch-action: none; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation -->
+  <header class="border-b border-slate-800 bg-slate-900/95 backdrop-blur sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-indigo-300">
+          <i data-lucide="compass" class="w-4 h-4"></i>
+        </div>
+        <div>
+          <h1 class="text-sm font-semibold tracking-tight text-white leading-none">Loci Dungeon</h1>
+          <p class="text-[11px] text-slate-400 mt-0.5" id="modeBadge">Method of the Loci • Local Mode</p>
+        </div>
+      </div>
+
+      <nav class="flex items-center gap-1.5 flex-wrap">
+        <button id="tabPlayer" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white transition">Play Dungeon</button>
+        <button id="tabCreator" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 transition">Constructor &amp; SAT Editor</button>
+        <button id="btnTestBattle" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-600/20 text-rose-300 hover:bg-rose-600/30 border border-rose-500/30 transition">Test Battle</button>
+        <button id="btnFirebase" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-amber-300 hover:bg-slate-700 border border-amber-500/30 flex items-center gap-1 transition">
+          <i data-lucide="flame" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">Firebase</span>
+        </button>
+        <button id="btnMute" class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700 transition" title="Toggle Sound">
+          <i data-lucide="volume-2" class="w-4 h-4"></i>
+        </button>
+        <button id="btnAuth" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 flex items-center gap-1 transition">
+          <i data-lucide="user" class="w-3.5 h-3.5"></i>
+          <span id="authLabel">Cloud Login</span>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 flex flex-col gap-4">
+
+    <!-- PLAYER VIEW -->
+    <section id="viewPlayer" class="grid grid-cols-1 lg:grid-cols-12 gap-4 flex-1">
+      <aside class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Dungeon Paths</h2>
+          <span id="pathCount" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0</span>
+        </div>
+
+        <div class="flex gap-1.5">
+          <button id="btnExportFile" class="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-emerald-300 border border-emerald-500/30 transition">
+            ↓ Save File (.json)
+          </button>
+          <label class="flex-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-sky-300 border border-sky-500/30 text-center cursor-pointer transition">
+            ↑ Open File
+            <input id="inputImportFile" type="file" accept=".json,.vpath,.loci" class="hidden" />
+          </label>
+        </div>
+
+        <div id="pathList" class="flex flex-col gap-2 max-h-48 lg:max-h-60 overflow-y-auto pr-1"></div>
+
+        <div class="pt-2 border-t border-slate-800 bg-slate-950/60 rounded-lg p-2.5 flex flex-col gap-1">
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-semibold text-indigo-300" id="hudLevel">Lv 1 • EXP 0/50</span>
+            <span class="mono text-amber-300" id="hudCycle">Run #1</span>
+          </div>
+          <div class="flex items-center justify-between text-[10px]">
+            <span class="mono text-emerald-300" id="hudPotions">Potions: 2</span>
+            <div class="flex gap-1">
+              <button id="btnNewGame" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">New Game</button>
+              <button id="btnSaveProg" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 transition">Save Prog</button>
+              <button id="btnLoadProg" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 transition">Load Prog</button>
+            </div>
+          </div>
+          <div class="text-[11px] text-amber-300 truncate" id="hudWeapon">Weapon: Rusty Blade (+0 ATK)</div>
+          <div class="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-800/80">
+            <span id="hudProgress">Signposts: 0/0</span>
+            <span id="hudBossInfo" class="text-rose-300 font-medium">Boss: End</span>
+          </div>
+          <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+            <div id="hudProgressBar" class="h-full bg-indigo-500 transition-all" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="pt-2 border-t border-slate-800">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-[11px] font-medium text-slate-400">Map Layers (Floors)</span>
+            <span id="activeFloorBadge" class="mono text-[11px] text-amber-300">Floor 1</span>
+          </div>
+          <div id="floorButtons" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <div class="mt-auto pt-3 border-t border-slate-800">
+          <div class="text-[11px] text-slate-400 mb-1 font-medium">Current Floor Path String</div>
+          <div id="activePathString" class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2 text-indigo-300 break-all">
+            Select a path
+          </div>
+        </div>
+      </aside>
+
+      <div class="lg:col-span-8 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden flex flex-col">
+        <div class="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/80">
+          <div class="flex items-center gap-2">
+            <span id="hudRoomTitle" class="text-xs font-semibold text-white">Dungeon</span>
+            <span id="hudCoords" class="mono text-[11px] text-slate-400">0.0, 0.0</span>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+              <button id="btnModePlay" class="px-2.5 py-1 rounded-md text-[11px] font-medium bg-indigo-600 text-white transition">Play Mode</button>
+              <button id="btnModeView" class="px-2.5 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-white transition">View Mode</button>
+            </div>
+            <button id="btnNextRoom" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 transition">Next Room</button>
+            <button id="btnUseStairs" class="hidden px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-[11px] font-semibold text-slate-950 transition">Use Stairs</button>
+            <button id="btnChallengeBoss" class="hidden px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white transition">Fight Boss</button>
+            <select id="wallTexSelect" title="Doom Wall Texture" class="bg-slate-950 border border-slate-700 rounded-md px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-indigo-500">
+              <option value="brick">Wall: Brick</option>
+              <option value="tech">Wall: Tech</option>
+              <option value="mossy">Wall: Mossy</option>
+              <option value="obsidian">Wall: Obsidian</option>
+              <option value="none">Wall: Open</option>
+            </select>
+            <button id="btnResetPos" class="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 transition">Reset</button>
+          </div>
+        </div>
+
+        <div class="relative flex-1 min-h-[360px] sm:min-h-[450px] bg-slate-950">
+          <div id="threeContainer" class="w-full h-full min-h-[360px] sm:min-h-[450px]"></div>
+
+          <div id="viewportHint" class="absolute top-3 left-3 pointer-events-none bg-slate-950/80 backdrop-blur border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-300">
+            Play Mode: <span class="text-white font-medium">A/D or ◀/▶</span> turns • <span class="text-white font-medium">W/S or ▲/▼</span> runs • <span class="text-rose-300 font-medium">Crimson room</span> = Boss
+          </div>
+
+          <button id="btnContextAction" class="absolute bottom-3 left-3 select-none w-16 h-16 rounded-full bg-slate-900/90 border-2 border-slate-600 text-slate-200 hover:border-slate-400 active:scale-95 transition flex flex-col items-center justify-center shadow-xl">
+            <span id="ctxActionLabel" class="text-[11px] font-bold tracking-wide uppercase">Jump</span>
+            <span class="text-[9px] text-slate-400 mono">SPACE</span>
+          </button>
+
+          <div class="absolute bottom-3 right-3 flex flex-col items-center gap-1 select-none">
+            <button id="padUp" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▲</button>
+            <div class="flex gap-1">
+              <button id="padLeft" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">◀</button>
+              <button id="padDown" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▼</button>
+              <button id="padRight" class="w-9 h-9 rounded-lg bg-slate-900/85 border border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center">▶</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONSTRUCTOR & SAT INTERSECTION EDITOR VIEW -->
+    <section id="viewCreator" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div class="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold text-white">Loci Dungeon Constructor</h2>
+            <span id="creatorFloorLabel" class="mono text-[11px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">Floor 1</span>
+            <span id="editorModePill" class="mono text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">ADD MODE</span>
+          </div>
+          <input id="inputPathTitle" type="text" placeholder="Dungeon Title" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white w-full sm:w-52 focus:outline-none focus:border-indigo-500" />
+        </div>
+
+        <!-- Auto-Path & Intersection Corrector Bar -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-semibold text-emerald-300">SAT Solver</span>
+            <select id="autoModeSelect" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white">
+              <option value="fast">Fast (4 nodes)</option>
+              <option value="long">Long (Custom)</option>
+            </select>
+            <input id="autoNodeCount" type="number" min="2" max="14" value="7" class="hidden w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white mono" />
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button id="btnFixIntersections" class="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-slate-950 transition">
+              Fix Intersections (SAT)
+            </button>
+            <button id="btnAutoPath" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition">
+              Auto-Path (Keeps Nodes)
+            </button>
+            <button id="btnLoadActiveToEditor" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-sky-300 border border-sky-500/30 transition">
+              Load Current
+            </button>
+          </div>
+        </div>
+
+        <!-- Step Switcher -->
+        <div class="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex-wrap gap-2">
+          <div class="flex items-center gap-2 text-xs">
+            <button id="stepBadge1" class="px-2.5 py-1 rounded bg-indigo-600 text-white font-medium transition">1. Tunnel Joystick</button>
+            <span class="text-slate-500">→</span>
+            <button id="stepBadge2" class="px-2.5 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 font-medium transition">2. Signpost &amp; Bitmap</button>
+          </div>
+          <div class="flex gap-1.5">
+            <button id="btnOpenJsonPaste" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-amber-300 border border-amber-500/30 transition">
+              Paste AI JSON
+            </button>
+            <button id="btnNewBox" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition">
+              + New Node
+            </button>
+          </div>
+        </div>
+
+        <!-- STEP 1: JOYSTICK TUNNEL CREATOR -->
+        <div id="stepTunnelPanel" class="bg-slate-950/70 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row items-center gap-5">
+          <div class="flex flex-col items-center gap-2">
+            <div id="joystickBase" class="joystick-pad relative w-36 h-36 rounded-full bg-slate-900 border-2 border-slate-700 flex items-center justify-center shadow-inner">
+              <span class="absolute top-1.5 text-[10px] mono text-slate-400">N</span>
+              <span class="absolute top-3.5 right-4 text-[10px] mono text-slate-500">NE</span>
+              <span class="absolute right-2 text-[10px] mono text-slate-400">E</span>
+              <span class="absolute bottom-3.5 right-4 text-[10px] mono text-slate-500">SE</span>
+              <span class="absolute bottom-1.5 text-[10px] mono text-slate-400">S</span>
+              <span class="absolute bottom-3.5 left-4 text-[10px] mono text-slate-500">SW</span>
+              <span class="absolute left-2 text-[10px] mono text-slate-400">W</span>
+              <span class="absolute top-3.5 left-4 text-[10px] mono text-slate-500">NW</span>
+              <div id="joystickKnob" class="w-11 h-11 rounded-full bg-indigo-500 border-2 border-indigo-200 shadow-lg pointer-events-none transition-transform duration-75"></div>
+            </div>
+            <span class="text-[11px] text-slate-400">Twirl joystick to aim tunnel</span>
+          </div>
+
+          <div class="flex-1 flex flex-col gap-3 w-full">
+            <div class="grid grid-cols-2 gap-2">
+              <div class="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                <div class="text-[10px] text-slate-400">Selected Direction</div>
+                <div id="joyDirLabel" class="text-sm font-semibold text-indigo-300">2: East</div>
+              </div>
+              <div class="bg-slate-900 border border-slate-800 rounded-lg p-2">
+                <div class="text-[10px] text-slate-400">Tunnel Distance</div>
+                <div class="flex items-center gap-2 mt-0.5">
+                  <input id="joyDistSlider" type="range" min="2" max="6" value="3" class="w-full accent-indigo-500" />
+                  <span id="joyDistVal" class="mono text-xs text-white">3</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-1.5">
+              <button id="btnTypeRoom" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white border border-indigo-400">Room</button>
+              <button id="btnTypeStairUp" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-amber-300 border border-amber-500/40">Stairs Up</button>
+              <button id="btnTypeStairDown" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-sky-300 border border-sky-500/40">Stairs Down</button>
+              <button id="btnTypeBossEnd" class="flex-1 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-rose-300 border border-rose-500/40">Boss End</button>
+            </div>
+
+            <div id="tunnelCollisionStatus" class="text-xs px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              SAT Clear — no intersection.
+            </div>
+
+            <button id="btnConfirmTunnel" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition">
+              Place Tunnel &amp; Edit Signpost →
+            </button>
+          </div>
+        </div>
+
+        <!-- STEP 2: SIGNPOST EDITOR & 16x16 BITMAP -->
+        <div id="stepNodePanel" class="hidden bg-slate-950/70 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="text-[11px] font-medium text-slate-300">Word Box (Anchor Keyword)</label>
+              <input id="inputWordBox" type="text" placeholder="e.g. Twin Keys" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div>
+              <label class="text-[11px] font-medium text-slate-300">Connected Object(s)</label>
+              <input id="inputObjectLabel" type="text" placeholder="e.g. lantern, key, sword" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-indigo-300 focus:outline-none focus:border-indigo-500" />
+            </div>
+          </div>
+
+          <div id="editDirDistRow" class="hidden grid grid-cols-2 sm:grid-cols-3 gap-2 bg-slate-900/70 border border-slate-800 rounded-lg p-2">
+            <div>
+              <label class="text-[10px] text-slate-400">Direction (0-7)</label>
+              <select id="editNodeDir" class="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white">
+                <option value="0">0: North</option><option value="1">1: NE</option>
+                <option value="2">2: East</option><option value="3">3: SE</option>
+                <option value="4">4: South</option><option value="5">5: SW</option>
+                <option value="6">6: West</option><option value="7">7: NW</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-[10px] text-slate-400">Distance (2-6)</label>
+              <input id="editNodeDist" type="number" min="2" max="6" value="3" class="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white mono" />
+            </div>
+            <div class="col-span-2 sm:col-span-1">
+              <label class="text-[10px] text-slate-400">Node Type</label>
+              <select id="editNodeType" class="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white">
+                <option value="room">Room</option>
+                <option value="stair_up">Stairs Up</option>
+                <option value="stair_down">Stairs Down</option>
+                <option value="boss_end">Boss End</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between">
+              <label class="text-[11px] font-medium text-slate-300">Description / Memory Cue</label>
+              <button id="btnReadDescription" class="text-[11px] text-indigo-300 hover:text-indigo-200 font-medium flex items-center gap-1">
+                <i data-lucide="sparkles" class="w-3 h-3"></i>
+                <span>Synthesize Icon from Text</span>
+              </button>
+            </div>
+            <textarea id="inputDescription" rows="2" placeholder="Describe the object(s) & cue... e.g. Two brass keys beside a glowing lantern." class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500"></textarea>
+          </div>
+
+          <div class="flex flex-col sm:flex-row gap-4 items-start pt-1">
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-2.5">
+              <div id="bitmapGrid" class="grid gap-0.5" style="grid-template-columns: repeat(16, minmax(0, 1fr));"></div>
+            </div>
+            <div class="flex-1 flex flex-col gap-2 w-full">
+              <div class="text-[11px] font-medium text-slate-300">Custom Pixel Brush (16×16)</div>
+              <div class="flex gap-1.5 flex-wrap">
+                <button data-color="0" class="pal-btn px-2 py-1 rounded text-[11px] border border-slate-700 bg-slate-950 text-slate-300">0 Empty</button>
+                <button data-color="1" class="pal-btn px-2 py-1 rounded text-[11px] border border-indigo-400 bg-indigo-600 text-white">1 Primary</button>
+                <button data-color="2" class="pal-btn px-2 py-1 rounded text-[11px] border border-amber-400 bg-amber-500 text-slate-950 font-medium">2 Accent</button>
+                <button data-color="3" class="pal-btn px-2 py-1 rounded text-[11px] border border-slate-600 bg-slate-700 text-white">3 Detail</button>
+              </div>
+              <div class="flex gap-1.5 mt-1">
+                <input id="draftBitmapStr" readonly class="flex-1 mono text-[10px] bg-slate-900 border border-slate-800 rounded px-2 py-1 text-emerald-300" />
+                <button id="btnCopyQr" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">Copy</button>
+              </div>
+              <div class="flex gap-1.5 mt-1">
+                <button id="btnCommitNode" class="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition">
+                  Save Node
+                </button>
+                <button id="btnDeleteEditingNode" class="hidden px-3 py-2 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 border border-rose-500/40 text-xs font-semibold transition">
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Floor Map Preview, Intersection Status & Node List -->
+      <div class="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-white">Floor Layout &amp; Intersections</h2>
+          <div class="flex gap-1">
+            <button id="btnPrevFloor" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">◀ Flr</button>
+            <button id="btnNextFloor" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">Flr ▶</button>
+          </div>
+        </div>
+
+        <div id="floorIntersectionBanner" class="text-[11px] px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+          Layout valid — 0 intersections detected.
+        </div>
+
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-2 flex flex-col items-center">
+          <canvas id="preview2D" width="360" height="220" class="w-full max-w-[360px] h-auto rounded cursor-pointer" title="Click a node on the map to edit it"></canvas>
+          <span class="text-[10px] text-slate-400 mt-1">Click any node to edit • <span class="text-rose-400">Red = Intersection</span></span>
+        </div>
+
+        <div id="draftNodesList" class="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-1"></div>
+
+        <div class="mono text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2 text-indigo-300 break-all" id="draftPathOutput">
+          v1|
+        </div>
+
+        <button id="btnSavePath" class="w-full py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950 transition">
+          Save &amp; Play Dungeon
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- PASTE AI JSON MODAL -->
+  <div id="jsonPasteModal" class="hidden fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Import AI-Generated Loci Dungeon JSON</h3>
+        <button id="closeJsonPasteModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p class="text-xs text-slate-400">Paste JSON created using <span class="mono text-amber-300">loci_dungeon_schema.json</span>. Missing bitmaps are synthesized automatically, and you can fix any overlaps with <strong>Fix Intersections (SAT)</strong>.</p>
+      <textarea id="jsonPasteInput" rows="8" placeholder='{"title":"Memory Palace","floors":[{"floorIndex":0,"pathString":"v1|3:2:n0|3:0:n1","nodes":{"n0":{"word":"Anchor","objectLabel":"lantern","promptText":"Your cue here"}}}]}' class="mono text-[11px] bg-slate-950 border border-slate-700 rounded-lg p-3 text-emerald-300 focus:outline-none focus:border-indigo-500"></textarea>
+      <div class="flex gap-2">
+        <button id="btnApplyJsonPaste" class="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Load into Editor</button>
+        <button id="btnApplyJsonPasteFix" class="flex-1 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950">Load &amp; Auto-Fix SAT</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FF4 SIDE-VIEW ATB BATTLE OVERLAY -->
+  <div id="battleOverlay" class="hidden fixed inset-0 z-50 bg-slate-950/95 flex flex-col">
+    <div class="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+      <div class="flex items-center gap-2">
+        <span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-xs font-semibold">SIDE-VIEW ATB BATTLE</span>
+        <span id="battleEnemyName" class="text-sm font-semibold text-white">Miasma Shade</span>
+      </div>
+      <div class="flex items-center gap-3">
+        <div class="w-36 h-3 bg-slate-800 rounded-full overflow-hidden border border-slate-700">
+          <div id="enemyHpBar" class="h-full bg-rose-500 transition-all" style="width: 100%"></div>
+        </div>
+        <span id="enemyHpText" class="mono text-xs text-rose-300">160/160</span>
+      </div>
+    </div>
+    <div class="relative flex-1 min-h-[240px] bg-slate-950 overflow-hidden">
+      <canvas id="battleCanvas" class="w-full h-full"></canvas>
+      <div id="battleLog" class="absolute top-3 left-1/2 -translate-x-1/2 bg-slate-900/90 border border-slate-700 rounded-lg px-4 py-1.5 text-xs text-amber-200 shadow-lg text-center max-w-md">
+        A wild guardian blocks the stairwell!
+      </div>
+    </div>
+    <div class="bg-slate-900 border-t border-slate-800 p-3 grid grid-cols-1 lg:grid-cols-12 gap-3">
+      <div id="partyCards" class="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-2"></div>
+      <div class="lg:col-span-4 bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex flex-col gap-2">
+        <div id="activeTurnLabel" class="text-xs font-semibold text-indigo-300">Waiting for ATB gauge...</div>
+        <div id="battleActions" class="grid grid-cols-2 gap-1.5"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Landmark Prompt Modal -->
+  <div id="landmarkModal" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <span id="modalNodeId" class="mono text-[11px] text-indigo-400 uppercase">NODE</span>
+          <h3 id="modalWordBox" class="text-base font-semibold text-white">Word</h3>
+          <div id="modalObjectLabel" class="text-xs text-amber-300">Object</div>
+        </div>
+        <button id="closeLandmarkModal" class="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div id="modalSignpostFlash" class="hidden px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-semibold text-center animate-pulse">✓ Signpost Read!</div>
+      <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm text-slate-200 leading-relaxed" id="modalPromptText"></div>
+      <div class="mono text-[10px] text-slate-400 break-all bg-slate-950/60 p-2 rounded-lg border border-slate-800" id="modalBitmapStr"></div>
+    </div>
+  </div>
+
+  <!-- Optional Cloud Auth Modal -->
+  <div id="authModal" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Optional Cloud Save Login</h3>
+        <button id="closeAuthModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p class="text-xs text-slate-400">No login needed to play or save external files. Sign in only if you want cloud saves in Firestore.</p>
+      <input id="authUser" type="text" placeholder="Username" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+      <input id="authPass" type="password" placeholder="Password" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white" />
+      <div class="flex gap-2">
+        <button id="btnDoLogin" class="flex-1 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white">Sign In</button>
+        <button id="btnDoRegister" class="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">Register</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase Config Modal -->
+  <div id="firebaseModal" class="hidden fixed inset-0 z-40 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 shadow-2xl flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-semibold text-white">Connect Your Firebase Project</h3>
+        <button id="closeFirebaseModal" class="p-1 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <p class="text-xs text-slate-400">Paste your <span class="mono">firebaseConfig</span> JSON from the Firebase Console.</p>
+      <textarea id="firebaseConfigInput" rows="6" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}' class="mono text-[11px] bg-slate-950 border border-slate-700 rounded-lg p-3 text-emerald-300 focus:outline-none focus:border-indigo-500"></textarea>
+      <div class="flex gap-2">
+        <button id="btnConnectFirebase" class="flex-1 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950">Connect Firebase</button>
+        <button id="btnUseDemo" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">Local Mode</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-slate-800 border border-slate-600 text-xs text-white shadow-xl"></div>
+
+  <script>
+    // =========================================================
+    // 1. CONSTANTS & STATE
+    // =========================================================
+    const DIR_NAMES = ['North', 'NE', 'East', 'SE', 'South', 'SW', 'West', 'NW'];
+    const DIR_VECTORS = [[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1]];
+
+    const state = {
+      user: null,
+      firebaseConnected: false,
+      fb: null,
+      muted: false,
+      audioCtx: null,
+      activeBrush: 1,
+      draftGrid: new Uint8Array(256),
+      creatorFloors: [{ floorIndex: 0, segments: [], nodes: {}, shapes: [], curX: 0, curY: 0 }],
+      creatorFloorIdx: 0,
+      editingNodeId: null,     // non-null when re-editing an existing node
+      joyDir: 2,
+      joyDist: 3,
+      pendingNodeType: 'room',
+      pendingPlacement: null,
+      lastPreviewNodes: [],    // hitboxes for clicking nodes on preview2D
+      // Player state
+      playMode: 'play',
+      paths: [],
+      activePath: null,
+      activeFloorIdx: 0,
+      activeSegments: [],
+      currentRoomIdx: 0,
+      stairTarget: null,
+      projectedMap: null,
+      stepDist: 0,
+      run: null,
+      wallStyle: 'brick',
+      clearedMap: {},
+      progressMap: {}
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.add('hidden'), 3000);
+    }
+
+    function playTone(freq, dur = 0.08, type = 'sine') {
+      if (state.muted) return;
+      try {
+        if (!state.audioCtx) state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+        const osc = state.audioCtx.createOscillator();
+        const gain = state.audioCtx.createGain();
+        osc.type = type; osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.06, state.audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, state.audioCtx.currentTime + dur);
+        osc.connect(gain); gain.connect(state.audioCtx.destination);
+        osc.start(); osc.stop(state.audioCtx.currentTime + dur);
+      } catch (_) {}
+    }
+
+    function safeGetStorage(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+    function safeSetStorage(k, v) { try { localStorage.setItem(k, v); } catch (_) {} }
+
+    // =========================================================
+    // 2. BITMAP ENCODING, SYNTHESIS & VOXELIZER
+    // =========================================================
+    function encodeBitmap16x16(grid) {
+      const bytes = new Uint8Array(64);
+      for (let i = 0; i < 256; i++) bytes[i >> 2] |= (grid[i] & 0b11) << ((3 - (i & 3)) * 2);
+      return 'G16B2:' + btoa(String.fromCharCode(...bytes));
+    }
+
+    function decodeBitmap16x16(encoded) {
+      const [, b64] = (encoded || '').split(':');
+      if (!b64) return new Uint8Array(256);
+      const bin = atob(b64);
+      const grid = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) grid[i] = (bin.charCodeAt(i >> 2) >> ((3 - (i & 3)) * 2)) & 0b11;
+      return grid;
+    }
+
+    function drawMiniSprite(grid, kind, ox, oy, scale = 1) {
+      const set = (x, y, c) => {
+        const px = Math.round(ox + x * scale), py = Math.round(oy + y * scale);
+        if (px >= 0 && px < 16 && py >= 0 && py < 16) grid[py * 16 + px] = c;
+      };
+      if (kind === 'lantern') {
+        for (let x = 1; x <= 4; x++) { set(x, 1, 3); set(x, 6, 3); }
+        for (let y = 2; y <= 5; y++) { set(1, y, 3); set(4, y, 3); set(2, y, 2); set(3, y, 2); }
+      } else if (kind === 'key') {
+        set(2, 1, 2); set(3, 1, 2); set(2, 2, 2); set(3, 2, 2);
+        for (let y = 3; y <= 6; y++) set(2, y, 1);
+        set(3, 5, 1); set(3, 6, 1);
+      } else if (kind === 'sword') {
+        for (let y = 0; y <= 4; y++) set(2, y, 1);
+        set(1, 4, 2); set(3, 4, 2); set(2, 5, 3); set(2, 6, 2);
+      } else if (kind === 'crystal') {
+        set(2, 0, 1); set(1, 1, 1); set(2, 1, 2); set(3, 1, 1);
+        set(1, 2, 1); set(2, 2, 1); set(3, 2, 1); set(2, 3, 3);
+      } else if (kind === 'chalice') {
+        for (let x = 1; x <= 4; x++) set(x, 1, 2);
+        set(2, 2, 2); set(3, 2, 2); set(2, 3, 3); set(2, 4, 2); set(1, 5, 2); set(2, 5, 2); set(3, 5, 2);
+      } else {
+        for (let y = 1; y <= 5; y++) for (let x = 1; x <= 4; x++) if ((x + y) % 2 === 0) set(x, y, 1);
+      }
+    }
+
+    function synthesizeFromDescription(wordInput, descInput) {
+      const text = `${wordInput || ''} ${descInput || ''}`.toLowerCase();
+      const keywords = ['lantern', 'key', 'sword', 'crystal', 'chalice'];
+      const found = keywords.filter(k => text.includes(k));
+      const isDouble = /\b(two|twin|double|pair|2|both|couple)\b/.test(text);
+      const isTriple = /\b(three|3|trio)\b/.test(text);
+      let items = [];
+      if (found.length >= 2) items = found.slice(0, 3);
+      else if (found.length === 1 && isTriple) items = [found[0], found[0], found[0]];
+      else if (found.length === 1 && isDouble) items = [found[0], found[0]];
+      else if (found.length === 1) items = [found[0]];
+      else items = ['relic'];
+      const grid = new Uint8Array(256);
+      if (items.length === 1) drawMiniSprite(grid, items[0], 2, 2, 2);
+      else if (items.length === 2) { drawMiniSprite(grid, items[0], 1, 4, 1); drawMiniSprite(grid, items[1], 9, 4, 1); }
+      else { drawMiniSprite(grid, items[0], 1, 1, 1); drawMiniSprite(grid, items[1], 9, 1, 1); drawMiniSprite(grid, items[2], 5, 8, 1); }
+      const word = (wordInput || '').trim() || (items.length > 1 ? `${items.length} ${items[0]}s` : items[0]);
+      const objLabel = items.length > 1 ? items.join(' + ') : items[0];
+      return { word, objLabel, grid };
+    }
+
+    function inflateBitmapToVoxels(encoded, maxHalfDepth = 3) {
+      const grid = decodeBitmap16x16(encoded);
+      const dist = new Uint8Array(256);
+      const queue = [];
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const idx = y * 16 + x;
+          if (grid[idx] === 0) { dist[idx] = 0; queue.push(idx); }
+          else if (x === 0 || x === 15 || y === 0 || y === 15) { dist[idx] = 1; queue.push(idx); }
+          else dist[idx] = 255;
+        }
+      }
+      let head = 0;
+      const dirs = [1, -1, 16, -16];
+      while (head < queue.length) {
+        const curr = queue[head++], cx = curr % 16, cy = (curr / 16) | 0;
+        for (const d of dirs) {
+          const n = curr + d, nx = n % 16, ny = (n / 16) | 0;
+          if (n < 0 || n >= 256 || Math.abs(nx - cx) + Math.abs(ny - cy) !== 1) continue;
+          if (dist[n] > dist[curr] + 1) { dist[n] = dist[curr] + 1; queue.push(n); }
+        }
+      }
+      const voxels = [];
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const c = grid[y * 16 + x];
+          if (!c) continue;
+          const hd = Math.min(dist[y * 16 + x], maxHalfDepth);
+          for (let z = -(hd - 1); z <= hd - 1; z++) voxels.push({ x: x - 7.5, y: 15 - y, z, color: c });
+        }
+      }
+      return voxels;
+    }
+
+    // =========================================================
+    // 3. BACKWARD SAT, INTERSECTION DETECTOR & AUTO-CORRECTOR
+    // =========================================================
+    function makeSquarePoly(cx, cy, half) {
+      return [{x:cx-half,y:cy-half},{x:cx+half,y:cy-half},{x:cx+half,y:cy+half},{x:cx-half,y:cy+half}];
+    }
+
+    function makeTunnelPoly(sx, sy, ex, ey, halfW = 0.28) {
+      const dx = ex - sx, dy = ey - sy;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len, uy = dy / len;
+      const nx = -uy * halfW, ny = ux * halfW;
+      const ax = sx + ux * 0.65, ay = sy + uy * 0.65;
+      const bx = ex - ux * 0.65, by = ey - uy * 0.65;
+      return [{x:ax+nx,y:ay+ny},{x:bx+nx,y:by+ny},{x:bx-nx,y:by-ny},{x:ax-nx,y:ay-ny}];
+    }
+
+    function satPolygonsIntersect(polyA, polyB) {
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i++) {
+          const p1 = poly[i], p2 = poly[(i + 1) % poly.length];
+          const axis = { x: -(p2.y - p1.y), y: p2.x - p1.x };
+          let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+          for (const p of polyA) { const pr = p.x * axis.x + p.y * axis.y; if (pr < minA) minA = pr; if (pr > maxA) maxA = pr; }
+          for (const p of polyB) { const pr = p.x * axis.x + p.y * axis.y; if (pr < minB) minB = pr; if (pr > maxB) maxB = pr; }
+          if (maxA <= minB || maxB <= minA) return false;
+        }
+      }
+      return true;
+    }
+
+    function rebuildFloorGeometry(floor) {
+      const shapes = [{ poly: makeSquarePoly(0, 0, 0.55) }];
+      let cx = 0, cy = 0;
+      const conflicts = new Set(); // indices of segments with SAT intersections
+      floor.segments.forEach((seg, idx) => {
+        const [dx, dy] = DIR_VECTORS[seg.dir];
+        const ex = cx + dx * seg.dist, ey = cy + dy * seg.dist;
+        const tPoly = makeTunnelPoly(cx, cy, ex, ey, 0.28);
+        const nPoly = makeSquarePoly(ex, ey, 0.55);
+        for (let i = shapes.length - 1; i >= 0; i--) {
+          if (i < shapes.length - 1 && satPolygonsIntersect(tPoly, shapes[i].poly)) conflicts.add(idx);
+          if (satPolygonsIntersect(nPoly, shapes[i].poly)) conflicts.add(idx);
+        }
+        shapes.push({ poly: tPoly });
+        shapes.push({ poly: nPoly });
+        cx = ex; cy = ey;
+      });
+      floor.shapes = shapes;
+      floor.curX = cx; floor.curY = cy;
+      return conflicts;
+    }
+
+    function backwardSATCheck(shapes, curX, curY, dir, dist) {
+      const [dx, dy] = DIR_VECTORS[dir];
+      const endX = curX + dx * dist, endY = curY + dy * dist;
+      const desiredTunnel = makeTunnelPoly(curX, curY, endX, endY, 0.28);
+      const desiredNode = makeSquarePoly(endX, endY, 0.55);
+      for (let i = shapes.length - 1; i >= 0; i--) {
+        if (i < shapes.length - 1 && satPolygonsIntersect(desiredTunnel, shapes[i].poly)) {
+          return { valid: false, reason: `SAT hit at step ${i}: tunnel intersects earlier geometry.` };
+        }
+        if (satPolygonsIntersect(desiredNode, shapes[i].poly)) {
+          return { valid: false, reason: `SAT hit at step ${i}: node room overlaps another room.` };
+        }
+      }
+      return { valid: true, endX, endY, desiredTunnel, desiredNode };
+    }
+
+    function shuffle(arr) {
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+
+    // Reroutes colliding or all segments on a floor via Backward SAT while preserving all node data
+    function fixIntersectionsPreserveNodes(floor) {
+      const existing = floor.segments.slice();
+      if (!existing.length) return true;
+      const shapes = [{ poly: makeSquarePoly(0, 0, 0.55) }];
+      const newSegs = [];
+
+      function solve(idx, cx, cy, prevDir) {
+        if (idx === existing.length) return true;
+        const orig = existing[idx];
+        const candidateDirs = [orig.dir];
+        for (let d = 0; d < 8; d++) if (d !== orig.dir && d !== (prevDir === null ? -1 : (prevDir + 4) % 8)) candidateDirs.push(d);
+        const candidateDists = [orig.dist, ...[3, 4, 2, 5, 6].filter(x => x !== orig.dist)];
+        for (const dir of candidateDirs) {
+          for (const dist of candidateDists) {
+            const sat = backwardSATCheck(shapes, cx, cy, dir, dist);
+            if (!sat.valid) continue;
+            shapes.push({ poly: sat.desiredTunnel });
+            shapes.push({ poly: sat.desiredNode });
+            newSegs.push({ dist, dir, nodeId: orig.nodeId });
+            if (solve(idx + 1, sat.endX, sat.endY, dir)) return true;
+            newSegs.pop(); shapes.pop(); shapes.pop();
+          }
+        }
+        return false;
+      }
+
+      if (!solve(0, 0, 0, null)) return false;
+      floor.segments = newSegs;
+      rebuildFloorGeometry(floor);
+      return true;
+    }
+
+    function autoPathFloor(floor, targetCount, isFastMode) {
+      const preservedList = floor.segments.map(s => floor.nodes[s.nodeId]).filter(Boolean);
+      const count = Math.max(targetCount, preservedList.length || 3);
+      const shapes = [{ poly: makeSquarePoly(0, 0, 0.55) }];
+      const segments = [];
+      function walk(idx, cx, cy, prevDir) {
+        if (idx === count) return true;
+        const dirs = [];
+        for (let d = 0; d < 8; d++) {
+          if (d === prevDir) continue;
+          if (prevDir !== null && d === (prevDir + 4) % 8) continue;
+          dirs.push(d);
+        }
+        shuffle(dirs);
+        const dists = isFastMode ? [3, 4] : shuffle([2, 3, 4, 5]);
+        for (const dir of dirs) {
+          for (const dist of dists) {
+            const sat = backwardSATCheck(shapes, cx, cy, dir, dist);
+            if (!sat.valid) continue;
+            shapes.push({ poly: sat.desiredTunnel });
+            shapes.push({ poly: sat.desiredNode });
+            segments.push({ dist, dir, nodeId: `n${idx}` });
+            if (walk(idx + 1, sat.endX, sat.endY, dir)) return true;
+            segments.pop(); shapes.pop(); shapes.pop();
+          }
+        }
+        return false;
+      }
+      if (!walk(0, 0, 0, null)) throw new Error('Auto-path could not fit without SAT collision; try fewer nodes.');
+      floor.segments = segments;
+      const newNodes = {};
+      segments.forEach((s, i) => {
+        if (preservedList[i]) newNodes[s.nodeId] = preservedList[i];
+        else {
+          const auto = synthesizeFromDescription(`Node ${i + 1}`, 'A glowing crystal marker along the path.');
+          newNodes[s.nodeId] = { word: auto.word, objectLabel: auto.objLabel, promptText: `Auto-generated landmark at ${DIR_NAMES[s.dir]} turn.`, bitmapString: encodeBitmap16x16(auto.grid), type: 'room' };
+        }
+      });
+      floor.nodes = newNodes;
+      rebuildFloorGeometry(floor);
+    }
+
+    function parseFloorPathString(pathString) {
+      if (!pathString || !pathString.startsWith('v1|')) return [];
+      const [, ...raw] = pathString.split('|').filter(Boolean);
+      let x = 0, y = 0;
+      return raw.map(tok => {
+        const [dStr, rStr, nodeId] = tok.split(':');
+        const dist = Number(dStr), dir = Number(rStr);
+        const [dx, dy] = DIR_VECTORS[dir];
+        const start = { x, y };
+        x += dx * dist; y += dy * dist;
+        return { nodeId, dir, dist, start, roomCenter: { x, y } };
+      });
+    }
+
+    function normalizeImportedDungeon(data, fallbackTitle) {
+      if (!data || !Array.isArray(data.floors) || !data.floors.length) {
+        throw new Error('JSON must contain a non-empty "floors" array.');
+      }
+      const floors = data.floors.map((f, fIdx) => {
+        const segs = parseFloorPathString(f.pathString);
+        const nodes = {};
+        const rawNodes = f.nodes || {};
+        segs.forEach(s => {
+          const rn = rawNodes[s.nodeId] || {};
+          const syn = synthesizeFromDescription(rn.word || s.nodeId, `${rn.objectLabel || ''} ${rn.promptText || ''}`);
+          nodes[s.nodeId] = {
+            word: rn.word || syn.word,
+            objectLabel: rn.objectLabel || syn.objLabel,
+            promptText: rn.promptText || rn.word || s.nodeId,
+            bitmapString: rn.bitmapString && rn.bitmapString.startsWith('G16B2:') ? rn.bitmapString : encodeBitmap16x16(syn.grid),
+            type: ['room', 'stair_up', 'stair_down', 'boss_end'].includes(rn.type) ? rn.type : 'room'
+          };
+        });
+        return { floorIndex: fIdx, pathString: f.pathString, nodes };
+      });
+      return { id: 'imp-' + Date.now(), title: data.title || fallbackTitle || 'Imported Loci Dungeon', floors };
+    }
+
+    // =========================================================
+    // 4. THREE.JS 3D WORLD, DOOM WALLS & RAYCAST PHYSICS
+    // =========================================================
+    let scene, camera, renderer, raycaster, mouseVec;
+    let dungeonGroup, wallGroup, playerMesh, playerParts = null;
+    let clickableMeshes = [], stairMeshes = [], bossMeshes = [];
+    let charPos = new THREE.Vector3(0, 0, 0), charYaw = -Math.PI / 2, charVelY = 0, isGrounded = true;
+    let nearbyContext = { mode: 'jump', nodeId: null, targetFloor: null };
+    let camPitchOffset = 0, runPhase = 0, viewYaw = -0.68, viewPitch = -0.35;
+    let viewCamPos = new THREE.Vector3(-4, 6, 6);
+    const keysDown = {};
+
+    function createCharacterMesh() {
+      const grp = new THREE.Group(), bodyRoot = new THREE.Group();
+      grp.add(bodyRoot);
+      const suitMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.45 });
+      const trimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.5 });
+      const capeMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.7, side: THREE.DoubleSide });
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.52, 0.24), suitMat); torso.position.y = 0.78; bodyRoot.add(torso);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.32), skinMat); head.position.y = 1.24; bodyRoot.add(head);
+      const hair = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.14, 0.35), trimMat); hair.position.set(0, 1.38, 0.02); bodyRoot.add(hair);
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.08, 0.06), new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.5 }));
+      visor.position.set(0, 1.24, -0.17); bodyRoot.add(visor);
+      const cape = new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.56), capeMat); cape.position.set(0, 0.72, 0.16); cape.rotation.x = 0.22; bodyRoot.add(cape);
+      const makeLimb = (w, h, d, mat, px, py) => {
+        const pivot = new THREE.Group(); pivot.position.set(px, py, 0);
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); mesh.position.y = -h / 2; pivot.add(mesh); bodyRoot.add(pivot); return pivot;
+      };
+      playerParts = { bodyRoot, cape, armL: makeLimb(0.13,0.44,0.14,suitMat,-0.28,1), armR: makeLimb(0.13,0.44,0.14,suitMat,0.28,1), legL: makeLimb(0.15,0.48,0.16,trimMat,-0.12,0.52), legR: makeLimb(0.15,0.48,0.16,trimMat,0.12,0.52) };
+      return grp;
+    }
+
+    function createProceduralWallTexture(style) {
+      const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      if (style === 'brick') {
+        ctx.fillStyle = '#334155'; ctx.fillRect(0, 0, 128, 128);
+        for (let r = 0; r < 4; r++) for (let col = -1; col < 3; col++) {
+          const s = 65 + ((r * 17 + col * 31) & 31); ctx.fillStyle = `rgb(${s},${s+8},${s+22})`;
+          ctx.fillRect(col * 64 + (r % 2) * 32 + 3, r * 32 + 3, 58, 26);
+        }
+      } else if (style === 'tech') {
+        ctx.fillStyle = '#1e293b'; ctx.fillRect(0, 0, 128, 128); ctx.strokeStyle = '#64748b'; ctx.lineWidth = 4; ctx.strokeRect(6, 6, 116, 116);
+        for (let y = 20; y < 110; y += 16) { ctx.fillStyle = '#334155'; ctx.fillRect(14, y, 100, 8); }
+        ctx.fillStyle = '#38bdf8'; ctx.fillRect(16, 12, 24, 6); ctx.fillStyle = '#f59e0b'; ctx.fillRect(88, 110, 24, 6);
+      } else if (style === 'mossy') {
+        ctx.fillStyle = '#2f3e34'; ctx.fillRect(0, 0, 128, 128);
+        for (let r = 0; r < 4; r++) for (let col = -1; col < 3; col++) {
+          const g = 75 + ((r * 19 + col * 23) & 24); ctx.fillStyle = `rgb(${g-18},${g},${g-12})`;
+          ctx.fillRect(col * 64 + (r % 2) * 32 + 3, r * 32 + 3, 58, 26);
+        }
+        ctx.fillStyle = 'rgba(34,197,94,0.35)';
+        for (let i = 0; i < 40; i++) ctx.fillRect((i * 37) % 120, (i * 19) % 120, 10 + (i % 8), 6 + (i % 6));
+      } else {
+        ctx.fillStyle = '#0f172a'; ctx.fillRect(0, 0, 128, 128); ctx.strokeStyle = '#6366f1'; ctx.lineWidth = 2; ctx.strokeRect(4, 4, 120, 120);
+        ctx.beginPath(); ctx.moveTo(0,64); ctx.lineTo(64,0); ctx.lineTo(128,64); ctx.lineTo(64,128); ctx.closePath();
+        ctx.strokeStyle = 'rgba(129,140,248,0.55)'; ctx.stroke(); ctx.fillStyle = 'rgba(244,63,94,0.22)'; ctx.fillRect(48,48,32,32);
+      }
+      const tex = new THREE.CanvasTexture(c); tex.magFilter = THREE.NearestFilter; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; return tex;
+    }
+
+    let wallLayers = [], wallEntries = [], wallHeightConst = 2.6;
+    const _wallDummy = new THREE.Object3D();
+
+    function createSteppedDitherTexture(baseTex, tier) {
+      const c = document.createElement('canvas'); c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d'); ctx.drawImage(baseTex.image, 0, 0);
+      const img = ctx.getImageData(0, 0, 128, 128), d = img.data;
+      const block = tier === 1 ? 8 : tier === 2 ? 4 : 2;
+      const threshold = tier === 1 ? 0.72 : tier === 2 ? 0.45 : 0.22;
+      for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
+        const bx = Math.floor(x / block), by = Math.floor(y / block);
+        if ((((bx * 3 + by * 5) ^ (bx * by)) & 15) / 16 >= threshold) d[(y * 128 + x) * 4 + 3] = 0;
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c); tex.magFilter = THREE.NearestFilter; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; return tex;
+    }
+
+    function buildDoomWalls() {
+      if (!wallGroup) return;
+      while (wallGroup.children.length) wallGroup.remove(wallGroup.children[0]);
+      wallLayers = []; wallEntries = [];
+      if (state.wallStyle === 'none' || !state.projectedMap) return;
+      const m = state.projectedMap, stepWorld = 0.95, positions = [], countX = Math.floor(m.span / stepWorld);
+      for (let gz = 1; gz < countX - 1; gz++) for (let gx = 1; gx < countX - 1; gx++) {
+        const wx = m.minX + gx * stepWorld, wz = m.minZ + gz * stepWorld;
+        if (isWalkable2D(wx, wz)) continue;
+        if (isWalkable2D(wx + stepWorld, wz) || isWalkable2D(wx - stepWorld, wz) || isWalkable2D(wx, wz + stepWorld) || isWalkable2D(wx, wz - stepWorld)) positions.push([wx, wz]);
+      }
+      if (!positions.length) return;
+      const baseTex = createProceduralWallTexture(state.wallStyle);
+      const geo = new THREE.BoxGeometry(stepWorld * 1.05, wallHeightConst, stepWorld * 1.05);
+      const mats = [
+        new THREE.MeshStandardMaterial({ map: baseTex, roughness: 0.78 }),
+        new THREE.MeshStandardMaterial({ map: createSteppedDitherTexture(baseTex, 1), roughness: 0.78, alphaTest: 0.5, side: THREE.DoubleSide }),
+        new THREE.MeshStandardMaterial({ map: createSteppedDitherTexture(baseTex, 2), roughness: 0.78, alphaTest: 0.5, side: THREE.DoubleSide }),
+        new THREE.MeshStandardMaterial({ map: createSteppedDitherTexture(baseTex, 3), roughness: 0.78, alphaTest: 0.5, side: THREE.DoubleSide })
+      ];
+      wallLayers = mats.map(mat => new THREE.InstancedMesh(geo, mat, positions.length));
+      positions.forEach(([wx, wz], i) => {
+        wallEntries.push({ x: wx, z: wz, level: 0 });
+        for (let l = 0; l < 4; l++) {
+          _wallDummy.position.set(wx, wallHeightConst / 2 - 0.15, wz);
+          _wallDummy.scale.set(l === 0 ? 1 : 0, l === 0 ? 1 : 0, l === 0 ? 1 : 0);
+          _wallDummy.updateMatrix(); wallLayers[l].setMatrixAt(i, _wallDummy.matrix);
+        }
+      });
+      wallLayers.forEach(mesh => { mesh.instanceMatrix.needsUpdate = true; wallGroup.add(mesh); });
+    }
+
+    function updateCameraRayWallCulling() {
+      if (!wallLayers.length || !wallEntries.length) return;
+      const cx = camera.position.x, cz = camera.position.z, rdx = charPos.x - cx, rdz = charPos.z - cz;
+      const rayLenSq = rdx * rdx + rdz * rdz || 0.0001;
+      let dirty = false;
+      for (let i = 0; i < wallEntries.length; i++) {
+        const w = wallEntries[i]; let targetLevel = 0;
+        if (state.playMode === 'play') {
+          const t = Math.max(0, Math.min(1, ((w.x - cx) * rdx + (w.z - cz) * rdz) / rayLenSq));
+          const dist = Math.hypot(w.x - (cx + t * rdx), w.z - (cz + t * rdz));
+          const camDist = Math.hypot(w.x - cx, w.z - cz);
+          if (camDist < 1.15 || (t <= 0.94 && dist < 0.85)) targetLevel = 4;
+          else if (t <= 0.95 && dist < 1.4) targetLevel = 3;
+          else if (t <= 0.96 && dist < 2.05) targetLevel = 2;
+          else if (t <= 0.97 && dist < 2.75) targetLevel = 1;
+        }
+        if (targetLevel !== w.level) {
+          w.level = targetLevel; dirty = true;
+          for (let l = 0; l < 4; l++) {
+            const s = l === targetLevel ? 1 : 0;
+            _wallDummy.position.set(w.x, wallHeightConst / 2 - 0.15, w.z);
+            _wallDummy.scale.set(s, s, s); _wallDummy.updateMatrix(); wallLayers[l].setMatrixAt(i, _wallDummy.matrix);
+          }
+        }
+      }
+      if (dirty) wallLayers.forEach(mesh => { mesh.instanceMatrix.needsUpdate = true; });
+    }
+
+    function initThree() {
+      const container = document.getElementById('threeContainer');
+      scene = new THREE.Scene(); scene.background = new THREE.Color(0x070b14); scene.fog = new THREE.FogExp2(0x070b14, 0.016);
+      camera = new THREE.PerspectiveCamera(62, container.clientWidth / (container.clientHeight || 400), 0.1, 200);
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(container.clientWidth, container.clientHeight || 400);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      container.innerHTML = ''; container.appendChild(renderer.domElement);
+      scene.add(new THREE.AmbientLight(0x94a3b8, 0.9));
+      const dl = new THREE.DirectionalLight(0xe0e7ff, 0.95); dl.position.set(12, 24, 15); scene.add(dl);
+      dungeonGroup = new THREE.Group(); scene.add(dungeonGroup);
+      wallGroup = new THREE.Group(); scene.add(wallGroup);
+      playerMesh = createCharacterMesh(); scene.add(playerMesh);
+      raycaster = new THREE.Raycaster(); mouseVec = new THREE.Vector2();
+
+      let dragging = false, sx = 0, sy = 0, moved = false;
+      renderer.domElement.addEventListener('pointerdown', e => { dragging = true; moved = false; sx = e.clientX; sy = e.clientY; });
+      window.addEventListener('pointermove', e => {
+        if (!dragging) return;
+        const dx = e.clientX - sx, dy = e.clientY - sy;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
+        if (state.playMode === 'view') { viewYaw -= dx * 0.005; viewPitch = Math.max(-1.2, Math.min(0.4, viewPitch - dy * 0.004)); }
+        else { charYaw -= dx * 0.007; camPitchOffset = Math.max(-0.45, Math.min(0.45, camPitchOffset + dy * 0.003)); }
+        sx = e.clientX; sy = e.clientY;
+      });
+      window.addEventListener('pointerup', e => { if (!dragging) return; dragging = false; if (!moved) handleCanvasClick(e); });
+      window.addEventListener('resize', () => {
+        if (!container.clientWidth) return;
+        camera.aspect = container.clientWidth / container.clientHeight; camera.updateProjectionMatrix();
+        renderer.setSize(container.clientWidth, container.clientHeight);
+      });
+      animateThree();
+    }
+
+    function handleCanvasClick(e) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouseVec.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouseVec.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouseVec, camera);
+      if (raycaster.intersectObjects(bossMeshes, false).length > 0) return triggerBossBattle();
+      const stairHits = raycaster.intersectObjects(stairMeshes, false);
+      if (stairHits.length > 0) return triggerStairTransition(stairHits[0].object.userData.targetFloor);
+      const hits = raycaster.intersectObjects(clickableMeshes, false);
+      if (hits.length > 0) openNodeModal(hits[0].object.userData.nodeId);
+    }
+
+    const TILE = 5.4, ROOM_HALF = 2.45, PALETTE_HEX = [null, 0x6366f1, 0xf59e0b, 0x334155];
+
+    function buildProjected2DMap(segments) {
+      const pts = [{ x: 0, y: 0 }, ...segments.map(s => s.roomCenter)];
+      const xs = pts.map(p => p.x * TILE), zs = pts.map(p => p.y * TILE), pad = TILE * 2.5;
+      const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad;
+      const minZ = Math.min(...zs) - pad, maxZ = Math.max(...zs) + pad;
+      const span = Math.max(maxX - minX, maxZ - minZ, 20), res = 512;
+      const cvs = document.createElement('canvas'); cvs.width = res; cvs.height = res;
+      const ctx = cvs.getContext('2d'); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, res, res);
+      const toPx = (wx, wz) => [((wx - minX) / span) * res, ((wz - minZ) / span) * res];
+      const scale = res / span; ctx.fillStyle = '#fff';
+      const [sx0, sz0] = toPx(0, 0), rPx = ROOM_HALF * 2 * scale;
+      ctx.fillRect(sx0 - rPx / 2, sz0 - rPx / 2, rPx, rPx);
+      segments.forEach(seg => {
+        const [p1x, p1z] = toPx(seg.start.x * TILE, seg.start.y * TILE);
+        const [p2x, p2z] = toPx(seg.roomCenter.x * TILE, seg.roomCenter.y * TILE);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = (seg.dir % 2 === 1 ? 2.55 : 2.4) * scale; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(p1x, p1z); ctx.lineTo(p2x, p2z); ctx.stroke();
+        ctx.fillRect(p2x - rPx / 2, p2z - rPx / 2, rPx, rPx);
+      });
+      const img = ctx.getImageData(0, 0, res, res).data, mask = new Uint8Array(res * res);
+      for (let i = 0; i < res * res; i++) mask[i] = img[i * 4] > 128 ? 1 : 0;
+      state.projectedMap = { mask, res, minX, minZ, span };
+    }
+
+    function isWalkable2D(wx, wz) {
+      const m = state.projectedMap; if (!m) return true;
+      const px = Math.floor(((wx - m.minX) / m.span) * m.res), pz = Math.floor(((wz - m.minZ) / m.span) * m.res);
+      if (px < 0 || px >= m.res || pz < 0 || pz >= m.res) return false;
+      return m.mask[pz * m.res + px] === 1;
+    }
+
+    function moveWith360Raycast(wx, wz, dx, dz) {
+      const radius = 0.38; let nx = wx + dx, nz = wz + dz;
+      for (let i = 0; i < 16; i++) {
+        const ang = (i / 16) * Math.PI * 2, rx = Math.cos(ang), rz = Math.sin(ang);
+        for (let d = 0.08; d <= radius; d += 0.08) {
+          if (!isWalkable2D(nx + rx * d, nz + rz * d)) {
+            const push = (radius - d) + 0.02; nx -= rx * push * 0.55; nz -= rz * push * 0.55; break;
+          }
+        }
+      }
+      return isWalkable2D(nx, nz) ? { x: nx, z: nz } : { x: wx, z: wz };
+    }
+
+    function addFlushCorridor(start, end, dir, floorMat) {
+      const sx = start.x * TILE, sz = start.y * TILE, ex = end.x * TILE, ez = end.y * TILE;
+      const dx = ex - sx, dz = ez - sz, len = Math.hypot(dx, dz), angle = Math.atan2(dx, dz);
+      if (dir % 2 === 0) {
+        const corr = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, Math.max(0.5, len - ROOM_HALF * 1.7)), floorMat);
+        corr.position.set((sx + ex) / 2, -0.11, (sz + ez) / 2); corr.rotation.y = angle; dungeonGroup.add(corr);
+      } else {
+        const hw = 1.35, sp = Math.max(0.6, len - ROOM_HALF * 1.3), sh = new THREE.Shape();
+        sh.moveTo(-hw,-sp/2); sh.lineTo(0,-sp/2-hw); sh.lineTo(hw,-sp/2); sh.lineTo(hw,sp/2); sh.lineTo(0,sp/2+hw); sh.lineTo(-hw,sp/2); sh.closePath();
+        const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.22, bevelEnabled: false }); geo.rotateX(Math.PI / 2);
+        const mesh = new THREE.Mesh(geo, floorMat); mesh.position.set((sx + ex) / 2, 0, (sz + ez) / 2); mesh.rotation.y = angle; dungeonGroup.add(mesh);
+      }
+    }
+
+    const WEAPON_DROPS = [{name:'Iron Edge',atk:6},{name:'Silver Sabre',atk:10},{name:'Runic Halberd',atk:15},{name:'Astral Claymore',atk:22}];
+
+    function resolveEndNode(pathDoc) {
+      if (!pathDoc || !pathDoc.floors || !pathDoc.floors.length) return null;
+      for (let fi = 0; fi < pathDoc.floors.length; fi++) {
+        for (const [nid, node] of Object.entries(pathDoc.floors[fi].nodes || {})) {
+          if (node.type === 'boss_end') return { floorIdx: fi, nodeId: nid, auto: false };
+        }
+      }
+      const lastFi = pathDoc.floors.length - 1, segs = parseFloorPathString(pathDoc.floors[lastFi].pathString);
+      return segs.length ? { floorIdx: lastFi, nodeId: segs[segs.length - 1].nodeId, auto: true } : null;
+    }
+
+    function saveCurrentProgress(showMsg = true) {
+      if (!state.activePath || !state.run) return;
+      state.progressMap[state.activePath.id] = { cycle: state.run.cycle || 1, clears: state.run.clears || 0, level: state.run.level, exp: state.run.exp, nextExp: state.run.nextExp, potions: state.run.potions, weapon: state.run.weapon, partyStats: state.run.partyStats };
+      safeSetStorage('loci_progress', JSON.stringify(state.progressMap));
+      if (showMsg) showToast(`Progress saved (Run #${state.run.cycle}, Lv ${state.run.level})`);
+    }
+
+    function loadProgressForPath(pathId) {
+      const saved = state.progressMap[pathId]; if (!saved) return false;
+      state.stepDist = 0;
+      state.run = { cycle: saved.cycle||1, clears: saved.clears||0, level: saved.level||1, exp: saved.exp||0, nextExp: saved.nextExp||50, potions: saved.potions??2, weapon: saved.weapon||{name:'Rusty Blade',atk:0}, visitedNodes: new Set(), readSignposts: new Set(), partyStats: saved.partyStats || [{name:'Fighter',hp:140,maxHp:140,mp:10,cls:'fighter',color:'#ef4444'},{name:'Knight',hp:180,maxHp:180,mp:20,cls:'knight',color:'#eab308'},{name:'White Mage',hp:110,maxHp:110,mp:60,cls:'white',color:'#f8fafc'},{name:'Black Mage',hp:100,maxHp:100,mp:70,cls:'black',color:'#6366f1'}] };
+      updateRunHud(); return true;
+    }
+
+    function resetRunLoadout(keepCycleProgress = false) {
+      state.stepDist = 0;
+      if (keepCycleProgress && state.run) {
+        state.run.clears = (state.run.clears||0)+1; state.run.cycle = (state.run.cycle||1)+1; state.run.potions = (state.run.potions||0)+1;
+        state.run.visitedNodes = new Set(); state.run.readSignposts = new Set();
+        state.run.partyStats.forEach(m => { m.hp = m.maxHp; m.mp = Math.min(m.mp + 20, 120); });
+        saveCurrentProgress(false);
+      } else {
+        state.run = { cycle:1, clears:0, level:1, exp:0, nextExp:50, potions:2, weapon:{name:'Rusty Blade',atk:0}, visitedNodes:new Set(), readSignposts:new Set(), partyStats:[{name:'Fighter',hp:140,maxHp:140,mp:10,cls:'fighter',color:'#ef4444'},{name:'Knight',hp:180,maxHp:180,mp:20,cls:'knight',color:'#eab308'},{name:'White Mage',hp:110,maxHp:110,mp:60,cls:'white',color:'#f8fafc'},{name:'Black Mage',hp:100,maxHp:100,mp:70,cls:'black',color:'#6366f1'}] };
+      }
+      updateRunHud();
+    }
+
+    function updateRunHud() {
+      if (!state.run) return;
+      document.getElementById('hudLevel').textContent = `Lv ${state.run.level} • EXP ${state.run.exp}/${state.run.nextExp}`;
+      document.getElementById('hudCycle').textContent = `Run #${state.run.cycle || 1}`;
+      document.getElementById('hudPotions').textContent = `Potions: ${state.run.potions}`;
+      document.getElementById('hudWeapon').textContent = `Weapon: ${state.run.weapon.name} (+${state.run.weapon.atk} ATK)`;
+      if (state.activePath) {
+        let totalNodes = 0; state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
+        const readCount = state.run.readSignposts ? state.run.readSignposts.size : 0;
+        document.getElementById('hudProgress').textContent = `Signposts: ${readCount}/${totalNodes}`;
+        document.getElementById('hudProgressBar').style.width = `${totalNodes ? Math.min(100, Math.round((readCount / totalNodes) * 100)) : 0}%`;
+        const end = resolveEndNode(state.activePath);
+        document.getElementById('hudBossInfo').textContent = end ? `Boss: F${end.floorIdx + 1} ${end.nodeId}${end.auto ? ' (Auto)' : ''}` : 'Boss: —';
+      }
+    }
+
+    function buildFloor3D(pathDoc, floorIdx, isNewVisit = false) {
+      if (isNewVisit || !state.run) { if (!loadProgressForPath(pathDoc.id)) resetRunLoadout(false); }
+      while (dungeonGroup.children.length) dungeonGroup.remove(dungeonGroup.children[0]);
+      clickableMeshes = []; stairMeshes = []; bossMeshes = [];
+      state.activePath = pathDoc; state.activeFloorIdx = floorIdx;
+      const floor = pathDoc.floors[floorIdx];
+      state.activeSegments = parseFloorPathString(floor.pathString);
+      state.currentRoomIdx = 0;
+      buildProjected2DMap(state.activeSegments); buildDoomWalls();
+
+      document.getElementById('activePathString').textContent = floor.pathString;
+      document.getElementById('activeFloorBadge').textContent = `Floor ${floorIdx + 1} / ${pathDoc.floors.length}`;
+      renderFloorButtons();
+
+      const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 });
+      const roomMat = new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.8 });
+      const startMat = new THREE.MeshStandardMaterial({ color: 0x065f46, roughness: 0.8 });
+      const stairMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 });
+      const bossMat = new THREE.MeshStandardMaterial({ color: 0xe11d48, emissive: 0x881337, emissiveIntensity: 0.45, roughness: 0.4 });
+      const endInfo = resolveEndNode(pathDoc);
+
+      const startRoom = new THREE.Mesh(new THREE.BoxGeometry(ROOM_HALF * 2, 0.3, ROOM_HALF * 2), startMat);
+      startRoom.position.set(0, -0.15, 0); dungeonGroup.add(startRoom);
+      let stairTargetFound = null;
+
+      state.activeSegments.forEach(seg => {
+        addFlushCorridor(seg.start, seg.roomCenter, seg.dir, floorMat);
+        const rx = seg.roomCenter.x * TILE, rz = seg.roomCenter.y * TILE;
+        const node = floor.nodes[seg.nodeId];
+        const isBoss = endInfo && endInfo.floorIdx === floorIdx && endInfo.nodeId === seg.nodeId;
+        const isStair = !isBoss && node && (node.type === 'stair_up' || node.type === 'stair_down');
+        const roomMesh = new THREE.Mesh(new THREE.BoxGeometry(ROOM_HALF * 2, 0.3, ROOM_HALF * 2), isBoss ? bossMat : isStair ? stairMat : roomMat);
+        roomMesh.position.set(rx, -0.15, rz); dungeonGroup.add(roomMesh);
+        if (isBoss) {
+          const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.1, 8, 24), bossMat);
+          ring.rotation.x = Math.PI / 2; ring.position.set(rx, 0.2, rz); dungeonGroup.add(ring);
+          const altar = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), bossMat);
+          altar.position.set(rx, 0.9, rz); altar.userData = { nodeId: seg.nodeId }; dungeonGroup.add(altar); bossMeshes.push(altar);
+        }
+        if (isStair) {
+          stairTargetFound = node.type === 'stair_up' ? Math.min(pathDoc.floors.length - 1, floorIdx + 1) : Math.max(0, floorIdx - 1);
+          const step = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.85, 1.3), stairMat);
+          step.position.set(rx, 0.42, rz); step.userData = { targetFloor: stairTargetFound }; dungeonGroup.add(step); stairMeshes.push(step);
+        }
+        if (node && node.bitmapString) {
+          const voxels = inflateBitmapToVoxels(node.bitmapString, 3), vSize = 0.14;
+          const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(vSize, vSize, vSize), new THREE.MeshStandardMaterial({ roughness: 0.55 }), voxels.length);
+          const dummy = new THREE.Object3D(), col = new THREE.Color();
+          voxels.forEach((v, i) => { dummy.position.set(v.x*vSize, v.y*vSize, v.z*vSize); dummy.updateMatrix(); inst.setMatrixAt(i, dummy.matrix); inst.setColorAt(i, col.setHex(PALETTE_HEX[v.color])); });
+          inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          inst.position.set(rx, isStair ? 1.05 : 0.45, rz); inst.userData = { nodeId: seg.nodeId }; dungeonGroup.add(inst); clickableMeshes.push(inst);
+        }
+      });
+
+      document.getElementById('btnChallengeBoss').classList.toggle('hidden', !(endInfo && endInfo.floorIdx === floorIdx));
+      state.stairTarget = stairTargetFound;
+      const stairBtn = document.getElementById('btnUseStairs');
+      if (stairTargetFound !== null && stairTargetFound !== floorIdx) {
+        stairBtn.classList.remove('hidden'); stairBtn.textContent = stairTargetFound > floorIdx ? 'Ascend Stairs (Battle)' : 'Descend Stairs (Battle)';
+      } else stairBtn.classList.add('hidden');
+      resetPlayerPosition();
+    }
+
+    function triggerBossBattle() {
+      const floor = state.activePath.floors[state.activeFloorIdx], end = resolveEndNode(state.activePath);
+      const bossNode = end && floor.nodes[end.nodeId] ? floor.nodes[end.nodeId] : Object.values(floor.nodes)[0];
+      startBattle(bossNode ? bossNode.bitmapString : null, () => {
+        if (!state.activePath) return;
+        let totalNodes = 0; state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
+        const readCount = state.run && state.run.readSignposts ? state.run.readSignposts.size : 0;
+        resetRunLoadout(true);
+        state.clearedMap[state.activePath.id] = { clearedAt: Date.now(), clears: state.run.clears, level: state.run.level };
+        safeSetStorage('loci_cleared', JSON.stringify(state.clearedMap));
+        renderPathList(); buildFloor3D(state.activePath, 0, false);
+        showToast(`Run #${state.run.cycle - 1} Cleared (${readCount}/${totalNodes} signposts)! Starting Run #${state.run.cycle}.`);
+      }, true);
+    }
+
+    function triggerStairTransition(targetFloor) {
+      const firstNode = Object.values(state.activePath.floors[state.activeFloorIdx].nodes)[0];
+      startBattle(firstNode ? firstNode.bitmapString : null, () => {
+        buildFloor3D(state.activePath, targetFloor);
+        showToast(`Teleported to Floor ${targetFloor + 1}!`);
+      });
+    }
+
+    function resetPlayerPosition() {
+      charPos.set(0, 0, 0);
+      const f = state.activeSegments[0];
+      charYaw = f ? Math.atan2(-DIR_VECTORS[f.dir][0], -DIR_VECTORS[f.dir][1]) : 0;
+      viewCamPos.set(-3.5, 7, 7.5); viewYaw = -0.6; viewPitch = -0.5; state.currentRoomIdx = 0; updateHud();
+    }
+
+    function jumpToNextRoom() {
+      if (!state.activeSegments.length) return;
+      const seg = state.activeSegments[state.currentRoomIdx];
+      charPos.set(seg.roomCenter.x * TILE, 0, seg.roomCenter.y * TILE);
+      playTone(440, 0.08); state.currentRoomIdx = (state.currentRoomIdx + 1) % state.activeSegments.length; updateHud();
+    }
+
+    function openNodeModal(nodeId) {
+      if (!state.activePath) return;
+      const node = state.activePath.floors[state.activeFloorIdx].nodes[nodeId]; if (!node) return;
+      const key = `${state.activeFloorIdx}:${nodeId}`, flashEl = document.getElementById('modalSignpostFlash');
+      let totalNodes = 0; state.activePath.floors.forEach(f => { totalNodes += Object.keys(f.nodes || {}).length; });
+      if (state.run && state.run.readSignposts && !state.run.readSignposts.has(key)) {
+        state.run.readSignposts.add(key); updateRunHud();
+        playTone(880, 0.11, 'triangle'); setTimeout(() => playTone(1174.66, 0.18, 'triangle'), 95);
+        flashEl.textContent = `★ Signpost Read! (${state.run.readSignposts.size}/${totalNodes})`;
+        flashEl.classList.remove('hidden');
+      } else { playTone(660, 0.08, 'triangle'); flashEl.classList.add('hidden'); }
+      document.getElementById('modalNodeId').textContent = `Floor ${state.activeFloorIdx + 1} • ${nodeId}`;
+      document.getElementById('modalWordBox').textContent = node.word || node.objectLabel;
+      document.getElementById('modalObjectLabel').textContent = `Object(s): ${node.objectLabel}`;
+      document.getElementById('modalPromptText').textContent = node.promptText;
+      document.getElementById('modalBitmapStr').textContent = node.bitmapString;
+      document.getElementById('landmarkModal').classList.remove('hidden');
+    }
+
+    function updateContextAction() {
+      const btn = document.getElementById('btnContextAction'), lbl = document.getElementById('ctxActionLabel');
+      if (!btn || !lbl || !state.activePath) return;
+      const endInfo = resolveEndNode(state.activePath), floor = state.activePath.floors[state.activeFloorIdx];
+      let next = { mode: 'jump', nodeId: null, targetFloor: null }, bestDist = 3.0;
+      state.activeSegments.forEach(seg => {
+        const d = Math.hypot(charPos.x - seg.roomCenter.x * TILE, charPos.z - seg.roomCenter.y * TILE);
+        if (d < bestDist) {
+          bestDist = d; const node = floor.nodes[seg.nodeId];
+          const isBoss = endInfo && endInfo.floorIdx === state.activeFloorIdx && endInfo.nodeId === seg.nodeId;
+          const isStair = !isBoss && node && (node.type === 'stair_up' || node.type === 'stair_down');
+          if (isBoss) next = { mode: 'boss', nodeId: seg.nodeId, targetFloor: null };
+          else if (isStair) next = { mode: 'stairs', nodeId: seg.nodeId, targetFloor: node.type === 'stair_up' ? Math.min(state.activePath.floors.length-1, state.activeFloorIdx+1) : Math.max(0, state.activeFloorIdx-1) };
+          else next = { mode: 'read', nodeId: seg.nodeId, targetFloor: null };
+        }
+      });
+      if (next.mode !== nearbyContext.mode || next.nodeId !== nearbyContext.nodeId) {
+        nearbyContext = next;
+        const cls = { read:'bg-indigo-600/95 border-indigo-300 text-white', stairs:'bg-amber-500/95 border-amber-200 text-slate-950', boss:'bg-rose-600/95 border-rose-300 text-white', jump:'bg-slate-900/90 border-slate-600 text-slate-200 hover:border-slate-400' };
+        lbl.textContent = next.mode.charAt(0).toUpperCase() + next.mode.slice(1);
+        btn.className = `absolute bottom-3 left-3 select-none w-16 h-16 rounded-full border-2 active:scale-95 transition flex flex-col items-center justify-center shadow-xl ${cls[next.mode]}`;
+      }
+    }
+
+    function performContextAction() {
+      if (state.playMode !== 'play') return;
+      if (nearbyContext.mode === 'read' && nearbyContext.nodeId) openNodeModal(nearbyContext.nodeId);
+      else if (nearbyContext.mode === 'stairs' && nearbyContext.targetFloor !== null) triggerStairTransition(nearbyContext.targetFloor);
+      else if (nearbyContext.mode === 'boss') triggerBossBattle();
+      else if (isGrounded) { charVelY = 0.28; isGrounded = false; playTone(340, 0.09, 'triangle'); }
+    }
+
+    function updateHud() {
+      if (!state.activePath) return;
+      document.getElementById('hudRoomTitle').textContent = `${state.activePath.title} (F${state.activeFloorIdx + 1})`;
+      document.getElementById('hudCoords').textContent = `${charPos.x.toFixed(1)}, ${charPos.z.toFixed(1)}`;
+    }
+
+    function animateThree() {
+      requestAnimationFrame(animateThree);
+      if (state.playMode === 'play') {
+        if (keysDown['KeyA'] || keysDown['ArrowLeft']) charYaw += 0.045;
+        if (keysDown['KeyD'] || keysDown['ArrowRight']) charYaw -= 0.045;
+        let moveDir = 0;
+        if (keysDown['KeyW'] || keysDown['ArrowUp']) moveDir += 1;
+        if (keysDown['KeyS'] || keysDown['ArrowDown']) moveDir -= 1;
+        if (moveDir !== 0) {
+          const next = moveWith360Raycast(charPos.x, charPos.z, -Math.sin(charYaw) * 0.13 * moveDir, -Math.cos(charYaw) * 0.13 * moveDir);
+          const movedDist = Math.hypot(next.x - charPos.x, next.z - charPos.z);
+          charPos.x = next.x; charPos.z = next.z; updateHud();
+          if (document.getElementById('battleOverlay').classList.contains('hidden') && movedDist > 0.01) {
+            state.stepDist += movedDist;
+            if (state.stepDist > 6.5 && Math.random() < 0.025) {
+              state.stepDist = 0;
+              const first = Object.values(state.activePath.floors[state.activeFloorIdx].nodes)[0];
+              startBattle(first ? first.bitmapString : null, () => {});
+            }
+          }
+        }
+        if (playerParts) {
+          if (moveDir !== 0) {
+            runPhase += 0.28; const sw = Math.sin(runPhase) * 0.72;
+            playerParts.legL.rotation.x = sw; playerParts.legR.rotation.x = -sw;
+            playerParts.armL.rotation.x = -sw * 0.85; playerParts.armR.rotation.x = sw * 0.85;
+            playerParts.bodyRoot.position.y = Math.abs(Math.cos(runPhase)) * 0.12;
+            playerParts.bodyRoot.rotation.x = -0.14 * moveDir;
+            playerParts.cape.rotation.x = 0.48 + Math.sin(runPhase * 1.3) * 0.16;
+          } else {
+            runPhase += 0.05;
+            playerParts.legL.rotation.x *= 0.8; playerParts.legR.rotation.x *= 0.8;
+            playerParts.armL.rotation.x *= 0.8; playerParts.armR.rotation.x *= 0.8;
+            playerParts.bodyRoot.position.y = Math.sin(runPhase) * 0.03;
+            playerParts.bodyRoot.rotation.x *= 0.8; playerParts.cape.rotation.x = 0.2 + Math.sin(runPhase) * 0.05;
+          }
+        }
+        if (!isGrounded) { charVelY -= 0.022; charPos.y += charVelY; if (charPos.y <= 0) { charPos.y = 0; charVelY = 0; isGrounded = true; } }
+        updateContextAction();
+        playerMesh.position.copy(charPos); playerMesh.rotation.y = charYaw; playerMesh.visible = true;
+        camera.position.lerp(new THREE.Vector3(charPos.x + Math.sin(charYaw) * 4, 2.6 + camPitchOffset * 2.2, charPos.z + Math.cos(charYaw) * 4), 0.2);
+        camera.lookAt(charPos.x - Math.sin(charYaw) * 2.2, 1.05 - camPitchOffset * 0.8, charPos.z - Math.cos(charYaw) * 2.2);
+      } else {
+        playerMesh.visible = true; playerMesh.position.copy(charPos);
+        const f = new THREE.Vector3(-Math.sin(viewYaw), 0, -Math.cos(viewYaw)), r = new THREE.Vector3(Math.cos(viewYaw), 0, -Math.sin(viewYaw));
+        if (keysDown['KeyW'] || keysDown['ArrowUp']) viewCamPos.addScaledVector(f, 0.16);
+        if (keysDown['KeyS'] || keysDown['ArrowDown']) viewCamPos.addScaledVector(f, -0.16);
+        if (keysDown['KeyA'] || keysDown['ArrowLeft']) viewCamPos.addScaledVector(r, -0.16);
+        if (keysDown['KeyD'] || keysDown['ArrowRight']) viewCamPos.addScaledVector(r, 0.16);
+        camera.position.copy(viewCamPos); camera.rotation.order = 'YXZ'; camera.rotation.y = viewYaw; camera.rotation.x = viewPitch;
+      }
+      updateCameraRayWallCulling();
+      const t = performance.now() * 0.0012; clickableMeshes.forEach((m, i) => { m.rotation.y = t + i * 0.7; });
+      renderer.render(scene, camera);
+    }
+
+    // =========================================================
+    // 5. FF4 SIDE-VIEW ATB BATTLE
+    // =========================================================
+    let battleTimer = null, battleOnWin = null, battleState = null;
+    const ENEMIES = [{name:'Miasma Shade',hp:160,atk:24,status:'Venom'},{name:'Prism Wisp',hp:140,atk:20,status:'Drowse'},{name:'Cinder Hound',hp:190,atk:28,status:'Scramble'}];
+
+    function startBattle(landmarkBitmapStr, onWinCallback, isBoss = false) {
+      if (!state.run) resetRunLoadout();
+      battleOnWin = onWinCallback;
+      const tpl = isBoss ? {name:'Archon Sovereign',hp:240,atk:32,status:'Scramble'} : ENEMIES[Math.floor(Math.random()*ENEMIES.length)];
+      const clears = state.run.clears || 0, v = 0.88 + Math.random() * 0.3;
+      const lv = Math.max(1, Math.round(state.run.level + state.activeFloorIdx + clears * 0.65 + (isBoss ? 1 : 0)));
+      const hp = Math.round(tpl.hp * (1 + (lv - 1) * 0.22 + clears * 0.12) * v);
+      battleState = { isBoss, enemy: { name:`${isBoss?'BOSS • ':''}Lv.${lv} ${tpl.name}`, hp, maxHp:hp, atk:Math.round(tpl.atk*(1+(lv-1)*0.15+clears*0.08)*v), status:tpl.status }, landmarkGrid: landmarkBitmapStr ? decodeBitmap16x16(landmarkBitmapStr) : null, activeIdx:null, party: state.run.partyStats.map((m,i)=>({...m,hp:Math.max(1,m.hp),atb:25+i*12,status:null})) };
+      document.getElementById('battleOverlay').classList.remove('hidden');
+      document.getElementById('battleLog').textContent = `${battleState.enemy.name} ambushes the party!`;
+      renderBattleUI(); clearInterval(battleTimer); battleTimer = setInterval(tickBattle, 110);
+    }
+
+    function applyBattleRewards() {
+      battleState.party.forEach((m, i) => { state.run.partyStats[i].hp = Math.max(1, m.hp); state.run.partyStats[i].mp = m.mp; });
+      const gained = 28 + (state.run.level + state.activeFloorIdx) * 12; state.run.exp += gained;
+      let msg = `Victory! +${gained} EXP`;
+      if (state.run.exp >= state.run.nextExp) {
+        state.run.exp -= state.run.nextExp; state.run.level++; state.run.nextExp = Math.round(state.run.nextExp * 1.4);
+        state.run.partyStats.forEach(m => { m.maxHp += 20; m.hp = m.maxHp; m.mp += 8; }); msg += ` • LEVEL UP Lv ${state.run.level}!`;
+      }
+      const r = Math.random();
+      if (r < 0.45) {
+        const drop = WEAPON_DROPS[Math.min(WEAPON_DROPS.length - 1, Math.floor(Math.random() * (state.run.level + 1)))];
+        if (drop.atk > state.run.weapon.atk) { state.run.weapon = drop; msg += ` • Equipped ${drop.name}!`; } else { state.run.potions++; msg += ' • Found Potion!'; }
+      } else if (r < 0.78) { state.run.potions++; msg += ' • Found Potion!'; }
+      else { state.run.partyStats.forEach(m => { m.hp = Math.min(m.maxHp, m.hp + 40); }); msg += ' • Health Orb (+40 HP)!'; }
+      updateRunHud(); return msg;
+    }
+
+    function tickBattle() {
+      if (!battleState) return; drawSideViewBattle();
+      if (battleState.enemy.hp <= 0) {
+        clearInterval(battleTimer); playTone(880, 0.2, 'triangle');
+        const msg = applyBattleRewards(); document.getElementById('battleLog').textContent = msg;
+        setTimeout(() => { document.getElementById('battleOverlay').classList.add('hidden'); showToast(msg); if (battleOnWin) battleOnWin(); }, 1100);
+        return;
+      }
+      if (battleState.activeIdx === null) {
+        battleState.party.forEach((m, idx) => {
+          if (m.hp <= 0) return;
+          if (m.status === 'Drowse' && Math.random() < 0.08) m.status = null;
+          m.atb = Math.min(100, m.atb + (m.status === 'Drowse' ? 0 : 4.5));
+          if (m.atb >= 100 && battleState.activeIdx === null) {
+            if (m.status === 'Venom') m.hp = Math.max(1, m.hp - 8);
+            if (m.status === 'Scramble') { m.atb = 0; const a = battleState.party[Math.floor(Math.random()*4)]; a.hp = Math.max(0, a.hp-14); document.getElementById('battleLog').textContent = `${m.name} is Scrambled and hits ${a.name}!`; }
+            else { battleState.activeIdx = idx; renderBattleUI(); }
+          }
+        });
+      }
+      if (Math.random() < 0.045) {
+        const alive = battleState.party.filter(m => m.hp > 0);
+        if (alive.length) {
+          const t = alive[Math.floor(Math.random()*alive.length)], d = battleState.enemy.atk + Math.floor(Math.random()*8);
+          t.hp = Math.max(0, t.hp - d); if (Math.random() < 0.35 && !t.status) t.status = battleState.enemy.status;
+          document.getElementById('battleLog').textContent = `${battleState.enemy.name} hits ${t.name} for ${d}!`;
+        }
+      }
+      renderBattleUI();
+    }
+
+    function executeBattleAction(type, targetIdx = null) {
+      const m = battleState.party[battleState.activeIdx]; if (!m) return;
+      if ((type === 'cure' || type === 'potion') && targetIdx === null) { battleState.pendingTargetAction = type; renderBattleUI(); return; }
+      battleState.pendingTargetAction = null; let msg = '';
+      const bonus = (state.run ? state.run.weapon.atk + (state.run.level - 1) * 4 : 0);
+      if (type === 'attack') { const dmg = (m.cls === 'fighter' ? 40 : m.cls === 'knight' ? 32 : 16) + bonus; battleState.enemy.hp = Math.max(0, battleState.enemy.hp - dmg); msg = `${m.name} deals ${dmg}!`; }
+      else if (type === 'chakra' && m.mp >= 4) { m.mp -= 4; m.hp = Math.min(m.maxHp, m.hp + 35); m.status = null; msg = `${m.name} uses Chakra (+35 HP)!`; }
+      else if (type === 'cure' && targetIdx !== null && m.mp >= 14) { const t = battleState.party[targetIdx]; m.mp -= 14; t.hp = Math.min(t.maxHp, t.hp + 65); t.status = null; msg = `${m.name} cures ${t.name}!`; }
+      else if (['fire','ice','bolt'].includes(type) && m.mp >= 12) { m.mp -= 12; const dmg = 50 + Math.floor(Math.random()*14); battleState.enemy.hp = Math.max(0, battleState.enemy.hp - dmg); msg = `${m.name} casts ${type.toUpperCase()} for ${dmg}!`; }
+      else if (type === 'potion' && targetIdx !== null && state.run.potions > 0) { const t = battleState.party[targetIdx]; state.run.potions--; updateRunHud(); t.hp = Math.min(t.maxHp, t.hp + 75); t.status = null; msg = `Potion healed ${t.name}!`; }
+      else { m.hp = Math.min(m.maxHp, m.hp + 12); msg = `${m.name} guards (+12 HP).`; }
+      playTone(540, 0.08, 'square'); document.getElementById('battleLog').textContent = msg; m.atb = 0; battleState.activeIdx = null; renderBattleUI();
+    }
+
+    function renderBattleUI() {
+      if (!battleState) return;
+      document.getElementById('battleEnemyName').textContent = battleState.enemy.name;
+      document.getElementById('enemyHpText').textContent = `${battleState.enemy.hp}/${battleState.enemy.maxHp}`;
+      document.getElementById('enemyHpBar').style.width = `${(battleState.enemy.hp / battleState.enemy.maxHp) * 100}%`;
+      const choosing = Boolean(battleState.pendingTargetAction), cards = document.getElementById('partyCards'); cards.innerHTML = '';
+      battleState.party.forEach((m, i) => {
+        const div = document.createElement('div');
+        div.className = `p-2.5 rounded-xl border transition ${choosing ? 'bg-emerald-950/60 border-emerald-400 cursor-pointer' : battleState.activeIdx === i ? 'bg-indigo-600/25 border-indigo-400' : 'bg-slate-950 border-slate-800'}`;
+        div.innerHTML = `<div class="flex justify-between text-xs font-semibold text-white"><span>${m.name}</span>${m.status?`<span class="text-[10px] px-1 rounded bg-amber-500/20 text-amber-300">${m.status}</span>`:''}</div><div class="mono text-[11px] text-emerald-300 mt-1">HP ${m.hp}/${m.maxHp} • MP ${m.mp}</div><div class="w-full h-1.5 bg-slate-800 rounded-full mt-1 overflow-hidden"><div class="h-full bg-indigo-400" style="width:${m.atb}%"></div></div>`;
+        if (choosing) div.addEventListener('click', () => executeBattleAction(battleState.pendingTargetAction, i));
+        cards.appendChild(div);
+      });
+      const act = document.getElementById('battleActions'), lbl = document.getElementById('activeTurnLabel'); act.innerHTML = '';
+      if (battleState.activeIdx !== null) {
+        const m = battleState.party[battleState.activeIdx];
+        if (choosing) {
+          lbl.textContent = `Target for ${battleState.pendingTargetAction}:`;
+          battleState.party.forEach((a, idx) => { const b = document.createElement('button'); b.className = 'py-1.5 px-2 rounded-lg bg-emerald-600 text-xs text-white'; b.textContent = a.name; b.onclick = () => executeBattleAction(battleState.pendingTargetAction, idx); act.appendChild(b); });
+          return;
+        }
+        lbl.textContent = `${m.name}'s Turn!`;
+        const btns = [['attack','Attack'],['guard','Guard']];
+        if (['fighter','knight','white'].includes(m.cls)) btns.push(['chakra','Chakra (4 MP)']);
+        if (state.run && state.run.potions > 0) btns.push(['potion',`Potion (${state.run.potions})`]);
+        if (m.cls === 'white') btns.push(['cure','Cure (14 MP)']);
+        if (m.cls === 'black') btns.push(['fire','Fire'],['ice','Ice'],['bolt','Bolt']);
+        btns.forEach(([k, text]) => { const b = document.createElement('button'); b.className = 'py-1.5 px-2 rounded-lg text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500'; b.textContent = text; b.onclick = () => executeBattleAction(k); act.appendChild(b); });
+      } else lbl.textContent = 'Filling ATB gauges...';
+    }
+
+    function drawSideViewBattle() {
+      const c = document.getElementById('battleCanvas');
+      if (!c.width || c.width !== c.clientWidth) { c.width = c.clientWidth; c.height = c.clientHeight; }
+      const ctx = c.getContext('2d'), w = c.width, h = c.height, horizon = h * 0.48;
+      const g = ctx.createLinearGradient(0,0,0,h); g.addColorStop(0,'#0f172a'); g.addColorStop(0.48,'#1e1b4b'); g.addColorStop(1,'#090d16');
+      ctx.fillStyle = g; ctx.fillRect(0,0,w,h);
+      ctx.strokeStyle = 'rgba(99,102,241,0.3)'; ctx.lineWidth = 1.5;
+      for (let i = -8; i <= 8; i++) { ctx.beginPath(); ctx.moveTo(w/2+i*25, horizon); ctx.lineTo(w/2+i*115, h); ctx.stroke(); }
+      if (battleState && battleState.landmarkGrid) {
+        const cols = [null,'#6366f1','#f59e0b','#475569'], px = 5, ox = w/2-40, oy = horizon-88;
+        for (let y=0;y<16;y++) for (let x=0;x<16;x++) { const v = battleState.landmarkGrid[y*16+x]; if (v) { ctx.fillStyle = cols[v]; ctx.fillRect(ox+x*px, oy+y*px, px-1, px-1); } }
+      }
+      const ex = w*0.24, ey = horizon+24+Math.sin(performance.now()*0.005)*6;
+      ctx.fillStyle = '#f43f5e'; ctx.beginPath(); ctx.moveTo(ex,ey-28); ctx.lineTo(ex+30,ey+10); ctx.lineTo(ex,ey+48); ctx.lineTo(ex-30,ey+10); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fef08a'; ctx.fillRect(ex-10,ey,6,6); ctx.fillRect(ex+4,ey,6,6);
+      if (battleState) battleState.party.forEach((m, i) => {
+        const cx = w*0.76 - (battleState.activeIdx===i?28:0) + (i%2)*14, cy = horizon+8+i*32;
+        ctx.fillStyle = m.hp > 0 ? m.color : '#334155'; ctx.fillRect(cx,cy,16,18);
+        ctx.fillStyle = '#fde68a'; ctx.fillRect(cx+3,cy-10,10,10); ctx.fillStyle = '#fff'; ctx.fillRect(cx-5,cy+4,5,5);
+      });
+    }
+
+    // =========================================================
+    // 6. CONSTRUCTOR: ADD, RE-EDIT, BITMAP & SAT CORRECTOR
+    // =========================================================
+    function currentCreatorFloor() { return state.creatorFloors[state.creatorFloorIdx]; }
+
+    function setEditorMode(nodeIdOrNull) {
+      state.editingNodeId = nodeIdOrNull;
+      const pill = document.getElementById('editorModePill');
+      const dirRow = document.getElementById('editDirDistRow');
+      const delBtn = document.getElementById('btnDeleteEditingNode');
+      const commitBtn = document.getElementById('btnCommitNode');
+      if (nodeIdOrNull) {
+        pill.textContent = `EDITING ${nodeIdOrNull}`;
+        pill.className = 'mono text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300';
+        dirRow.classList.remove('hidden');
+        delBtn.classList.remove('hidden');
+        commitBtn.textContent = `Update ${nodeIdOrNull} & Refresh`;
+      } else {
+        pill.textContent = 'ADD MODE';
+        pill.className = 'mono text-[10px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300';
+        dirRow.classList.add('hidden');
+        delBtn.classList.add('hidden');
+        commitBtn.textContent = 'Add Node & Return to Joystick';
+      }
+    }
+
+    function openNodeForEdit(nodeId) {
+      const floor = currentCreatorFloor();
+      const seg = floor.segments.find(s => s.nodeId === nodeId);
+      const node = floor.nodes[nodeId];
+      if (!seg || !node) return;
+      setEditorMode(nodeId);
+      document.getElementById('inputWordBox').value = node.word || '';
+      document.getElementById('inputObjectLabel').value = node.objectLabel || '';
+      document.getElementById('inputDescription').value = node.promptText || '';
+      document.getElementById('editNodeDir').value = String(seg.dir);
+      document.getElementById('editNodeDist').value = String(seg.dist);
+      document.getElementById('editNodeType').value = node.type || 'room';
+      state.draftGrid = decodeBitmap16x16(node.bitmapString);
+      renderBitmapEditor();
+      showStep2();
+      showToast(`Editing ${nodeId} (${node.word}). Modify & click Update.`);
+    }
+
+    function showStep1() {
+      document.getElementById('stepTunnelPanel').classList.remove('hidden');
+      document.getElementById('stepNodePanel').classList.add('hidden');
+      document.getElementById('stepBadge1').className = 'px-2.5 py-1 rounded bg-indigo-600 text-white font-medium transition';
+      document.getElementById('stepBadge2').className = 'px-2.5 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 font-medium transition';
+    }
+    function showStep2() {
+      document.getElementById('stepTunnelPanel').classList.add('hidden');
+      document.getElementById('stepNodePanel').classList.remove('hidden');
+      document.getElementById('stepBadge1').className = 'px-2.5 py-1 rounded bg-slate-800 text-slate-300 hover:bg-slate-700 font-medium transition';
+      document.getElementById('stepBadge2').className = 'px-2.5 py-1 rounded bg-indigo-600 text-white font-medium transition';
+    }
+
+    function updateJoystickUI() {
+      const [dx, dy] = DIR_VECTORS[state.joyDir];
+      document.getElementById('joystickKnob').style.transform = `translate(${dx * 36}px, ${dy * 36}px)`;
+      document.getElementById('joyDirLabel').textContent = `${state.joyDir}: ${DIR_NAMES[state.joyDir]}`;
+      document.getElementById('joyDistVal').textContent = state.joyDist;
+      const floor = currentCreatorFloor();
+      rebuildFloorGeometry(floor);
+      const sat = backwardSATCheck(floor.shapes, floor.curX, floor.curY, state.joyDir, state.joyDist);
+      const statusEl = document.getElementById('tunnelCollisionStatus');
+      if (sat.valid) {
+        statusEl.className = 'text-xs px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
+        statusEl.textContent = `SAT Clear — next node ends at (${sat.endX}, ${sat.endY}).`;
+      } else {
+        statusEl.className = 'text-xs px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300';
+        statusEl.textContent = sat.reason;
+      }
+      drawCreator2DPreview();
+    }
+
+    function renderBitmapEditor() {
+      const gridEl = document.getElementById('bitmapGrid'); gridEl.innerHTML = '';
+      const colors = ['bg-slate-950', 'bg-indigo-500', 'bg-amber-400', 'bg-slate-600'];
+      for (let i = 0; i < 256; i++) {
+        const cell = document.createElement('div');
+        cell.className = `pixel-cell ${colors[state.draftGrid[i]]}`;
+        cell.addEventListener('click', () => { state.draftGrid[i] = state.activeBrush; renderBitmapEditor(); });
+        gridEl.appendChild(cell);
+      }
+      document.getElementById('draftBitmapStr').value = encodeBitmap16x16(state.draftGrid);
+    }
+
+    function drawCreator2DPreview() {
+      const floor = currentCreatorFloor();
+      const conflicts = rebuildFloorGeometry(floor);
+      const canvas = document.getElementById('preview2D'), ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const banner = document.getElementById('floorIntersectionBanner');
+      if (conflicts.size > 0) {
+        banner.className = 'text-[11px] px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300';
+        banner.textContent = `⚠ ${conflicts.size} intersection(s) detected! Click "Fix Intersections (SAT)" to auto-reroute.`;
+      } else {
+        banner.className = 'text-[11px] px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300';
+        banner.textContent = 'Layout valid — 0 intersections detected.';
+      }
+
+      const pathStr = 'v1|' + floor.segments.map(s => `${s.dist}:${s.dir}:${s.nodeId}`).join('|');
+      document.getElementById('draftPathOutput').textContent = pathStr;
+      document.getElementById('creatorFloorLabel').textContent = `Floor ${state.creatorFloorIdx + 1} / ${state.creatorFloors.length}`;
+
+      const segs = parseFloorPathString(pathStr);
+      const pts = [{ x: 0, y: 0 }, ...segs.map(s => s.roomCenter)];
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      const minX = Math.min(...xs) - 3, maxX = Math.max(...xs) + 3;
+      const minY = Math.min(...ys) - 3, maxY = Math.max(...ys) + 3;
+      const scale = Math.min(canvas.width / (maxX - minX || 1), canvas.height / (maxY - minY || 1));
+      const toX = x => (x - minX) * scale, toY = y => (y - minY) * scale;
+
+      // Draw corridors (red if colliding)
+      segs.forEach((s, i) => {
+        ctx.strokeStyle = conflicts.has(i) ? '#f43f5e' : '#6366f1';
+        ctx.lineWidth = conflicts.has(i) ? 4 : 3;
+        ctx.beginPath(); ctx.moveTo(toX(s.start.x), toY(s.start.y)); ctx.lineTo(toX(s.roomCenter.x), toY(s.roomCenter.y)); ctx.stroke();
+      });
+
+      // Start Pad
+      ctx.fillStyle = '#10b981'; ctx.fillRect(toX(0) - 6, toY(0) - 6, 12, 12);
+
+      // Nodes & clickable hitboxes
+      state.lastPreviewNodes = [];
+      segs.forEach((s, i) => {
+        const n = floor.nodes[s.nodeId], px = toX(s.roomCenter.x), py = toY(s.roomCenter.y);
+        const isEditing = state.editingNodeId === s.nodeId;
+        ctx.fillStyle = conflicts.has(i) ? '#f43f5e' : n && n.type === 'boss_end' ? '#e11d48' : n && n.type !== 'room' ? '#f59e0b' : '#6366f1';
+        ctx.fillRect(px - 7, py - 7, 14, 14);
+        if (isEditing) { ctx.strokeStyle = '#fde047'; ctx.lineWidth = 2; ctx.strokeRect(px - 10, py - 10, 20, 20); }
+        ctx.fillStyle = '#e2e8f0'; ctx.font = '9px monospace'; ctx.fillText(s.nodeId, px - 6, py - 10);
+        state.lastPreviewNodes.push({ nodeId: s.nodeId, x: px, y: py });
+      });
+
+      // Node list with Edit buttons
+      const list = document.getElementById('draftNodesList'); list.innerHTML = '';
+      floor.segments.forEach((s, i) => {
+        const n = floor.nodes[s.nodeId], isHit = conflicts.has(i), isEd = state.editingNodeId === s.nodeId;
+        const row = document.createElement('button');
+        row.className = `w-full flex items-center justify-between border rounded-lg px-2.5 py-1.5 text-xs transition text-left ${isEd ? 'bg-amber-500/15 border-amber-400' : isHit ? 'bg-rose-500/15 border-rose-500/50' : 'bg-slate-950 border-slate-800 hover:border-indigo-500'}`;
+        row.innerHTML = `<span class="mono ${isHit ? 'text-rose-400' : 'text-indigo-400'}">${s.nodeId} ${isHit ? '⚠' : ''}</span><span class="text-white font-medium truncate mx-2 flex-1">${n ? n.word : ''}</span><span class="text-[10px] text-slate-400">${s.dist}:${DIR_NAMES[s.dir]} • Edit</span>`;
+        row.addEventListener('click', () => openNodeForEdit(s.nodeId));
+        list.appendChild(row);
+      });
+    }
+
+    function loadDungeonIntoEditor(pathDoc) {
+      document.getElementById('inputPathTitle').value = pathDoc.title || '';
+      state.creatorFloors = pathDoc.floors.map((f, idx) => {
+        const segs = parseFloorPathString(f.pathString).map(s => ({ dist: s.dist, dir: s.dir, nodeId: s.nodeId }));
+        const floor = { floorIndex: idx, segments: segs, nodes: JSON.parse(JSON.stringify(f.nodes || {})), shapes: [], curX: 0, curY: 0 };
+        rebuildFloorGeometry(floor);
+        return floor;
+      });
+      state.creatorFloorIdx = 0;
+      setEditorMode(null); showStep1(); updateJoystickUI();
+    }
+
+    // =========================================================
+    // 7. FIREBASE, SEED DATA & LISTS
+    // =========================================================
+    async function connectFirebase(configObj) {
+      const base = 'https://www.gstatic.com/firebasejs/11.0.2/';
+      const { initializeApp } = await import(base + 'firebase-app.js');
+      const { getAuth, signInAnonymously } = await import(base + 'firebase-auth.js');
+      const { getFirestore, collection, getDocs, doc, setDoc, getDoc, addDoc } = await import(base + 'firebase-firestore.js');
+      const app = initializeApp(configObj), auth = getAuth(app); await signInAnonymously(auth);
+      state.fb = { auth, db: getFirestore(app), collection, getDocs, doc, setDoc, getDoc, addDoc };
+      state.firebaseConnected = true;
+      document.getElementById('modeBadge').textContent = `Firebase Live (${auth.currentUser.uid.slice(0, 6)})`;
+      await loadPaths(); showToast('Connected to Firebase!');
+    }
+
+    function seedDemoPaths() {
+      const s1 = synthesizeFromDescription('Lantern', 'A glowing golden lantern at the east turn.');
+      const s2 = synthesizeFromDescription('Twin Keys', 'Two brass keys guarding the NE stairwell.');
+      const s3 = synthesizeFromDescription('Crystal', 'A floating blue crystal on Floor 2.');
+      const demo = {
+        id: 'demo-loci',
+        title: 'Velvet Spire (2 Floors)',
+        floors: [
+          { floorIndex: 0, pathString: 'v1|3:2:n0|3:1:n1', nodes: { n0:{word:s1.word,objectLabel:s1.objLabel,promptText:'A glowing golden lantern at the east turn.',bitmapString:encodeBitmap16x16(s1.grid),type:'room'}, n1:{word:s2.word,objectLabel:s2.objLabel,promptText:'Two brass keys guarding the NE stairwell up.',bitmapString:encodeBitmap16x16(s2.grid),type:'stair_up'} } },
+          { floorIndex: 1, pathString: 'v1|3:6:n0|3:7:n1', nodes: { n0:{word:'Stairs Down',objectLabel:'key',promptText:'Stairwell back to Floor 1.',bitmapString:encodeBitmap16x16(s2.grid),type:'stair_down'}, n1:{word:s3.word,objectLabel:s3.objLabel,promptText:'A floating blue crystal on Floor 2.',bitmapString:encodeBitmap16x16(s3.grid),type:'boss_end'} } }
+        ]
+      };
+      state.paths = [demo];
+      const saved = safeGetStorage('loci_dungeon_paths');
+      if (saved) { try { state.paths = JSON.parse(saved); } catch (_) {} }
+      renderPathList(); buildFloor3D(state.paths[0], 0, true);
+    }
+
+    async function loadPaths() {
+      if (!state.firebaseConnected) return seedDemoPaths();
+      const snap = await state.fb.getDocs(state.fb.collection(state.fb.db, 'paths'));
+      state.paths = []; snap.forEach(d => state.paths.push({ id: d.id, ...d.data() }));
+      if (!state.paths.length) seedDemoPaths(); else { renderPathList(); buildFloor3D(state.paths[0], 0, true); }
+    }
+
+    function renderPathList() {
+      const list = document.getElementById('pathList'); document.getElementById('pathCount').textContent = state.paths.length; list.innerHTML = '';
+      state.paths.forEach(p => {
+        const btn = document.createElement('button'), active = state.activePath && state.activePath.id === p.id, cleared = state.clearedMap[p.id];
+        btn.className = `w-full text-left p-2.5 rounded-lg border transition ${active ? 'bg-indigo-600/20 border-indigo-500 text-white' : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'}`;
+        btn.innerHTML = `<div class="flex items-center justify-between gap-2"><span class="text-xs font-semibold truncate">${p.title}</span>${cleared?`<span class="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">×${cleared.clears||1}</span>`:''}</div><div class="mono text-[10px] text-slate-400 mt-0.5">${p.floors.length} floor(s)</div>`;
+        btn.onclick = () => { buildFloor3D(p, 0, true); renderPathList(); }; list.appendChild(btn);
+      });
+    }
+
+    function renderFloorButtons() {
+      const box = document.getElementById('floorButtons'); box.innerHTML = '';
+      state.activePath.floors.forEach((_, idx) => {
+        const b = document.createElement('button');
+        b.className = `px-2.5 py-1 rounded text-xs font-medium ${idx === state.activeFloorIdx ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}`;
+        b.textContent = `F${idx + 1}`; b.onclick = () => buildFloor3D(state.activePath, idx); box.appendChild(b);
+      });
+    }
+
+    // =========================================================
+    // 8. EVENT WIRING
+    // =========================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      if (window.lucide) lucide.createIcons();
+      initThree();
+      const sc = safeGetStorage('loci_cleared'); if (sc) { try { state.clearedMap = JSON.parse(sc); } catch (_) {} }
+      const sp = safeGetStorage('loci_progress'); if (sp) { try { state.progressMap = JSON.parse(sp); } catch (_) {} }
+      seedDemoPaths(); renderBitmapEditor(); state.creatorFloors[0].shapes = [{ poly: makeSquarePoly(0, 0, 0.55) }]; updateJoystickUI();
+
+      const switchTab = (creator) => {
+        document.getElementById('viewPlayer').classList.toggle('hidden', creator);
+        document.getElementById('viewCreator').classList.toggle('hidden', !creator);
+        document.getElementById('tabPlayer').className = `px-3 py-1.5 rounded-lg text-xs font-medium transition ${!creator ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`;
+        document.getElementById('tabCreator').className = `px-3 py-1.5 rounded-lg text-xs font-medium transition ${creator ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`;
+      };
+      document.getElementById('tabPlayer').onclick = () => switchTab(false);
+      document.getElementById('tabCreator').onclick = () => switchTab(true);
+
+      const setPlayMode = (m) => {
+        state.playMode = m;
+        document.getElementById('btnModePlay').className = `px-2.5 py-1 rounded-md text-[11px] font-medium transition ${m==='play'?'bg-indigo-600 text-white':'text-slate-400 hover:text-white'}`;
+        document.getElementById('btnModeView').className = `px-2.5 py-1 rounded-md text-[11px] font-medium transition ${m==='view'?'bg-indigo-600 text-white':'text-slate-400 hover:text-white'}`;
+      };
+      document.getElementById('btnModePlay').onclick = () => setPlayMode('play');
+      document.getElementById('btnModeView').onclick = () => setPlayMode('view');
+
+      document.getElementById('btnExportFile').onclick = () => {
+        if (!state.activePath) return;
+        const compact = JSON.stringify({ title: state.activePath.title, floors: state.activePath.floors }, null, 2);
+        const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([compact], { type: 'application/json' }));
+        a.download = `${state.activePath.title.toLowerCase().replace(/[^a-z0-9]+/g,'_')}.loci.json`; a.click();
+        showToast('Exported Loci Dungeon JSON!');
+      };
+
+      document.getElementById('inputImportFile').addEventListener('change', e => {
+        const f = e.target.files[0]; if (!f) return;
+        const r = new FileReader();
+        r.onload = () => {
+          try {
+            const docObj = normalizeImportedDungeon(JSON.parse(r.result), f.name);
+            state.paths.unshift(docObj); renderPathList(); buildFloor3D(docObj, 0, true);
+            showToast(`Loaded "${docObj.title}"!`);
+          } catch (err) { showToast('Import error: ' + err.message); }
+        };
+        r.readAsText(f);
+      });
+
+      // Paste AI JSON Modal
+      document.getElementById('btnOpenJsonPaste').onclick = () => document.getElementById('jsonPasteModal').classList.remove('hidden');
+      document.getElementById('closeJsonPasteModal').onclick = () => document.getElementById('jsonPasteModal').classList.add('hidden');
+      const applyPaste = (autoFix) => {
+        try {
+          const docObj = normalizeImportedDungeon(JSON.parse(document.getElementById('jsonPasteInput').value), 'AI Dungeon');
+          loadDungeonIntoEditor(docObj);
+          if (autoFix) {
+            state.creatorFloors.forEach(flr => fixIntersectionsPreserveNodes(flr));
+            updateJoystickUI();
+            showToast('Imported & auto-fixed intersections via SAT!');
+          } else {
+            showToast('Imported into editor! Check red lines for intersections.');
+          }
+          document.getElementById('jsonPasteModal').classList.add('hidden');
+        } catch (err) { showToast('Invalid JSON: ' + err.message); }
+      };
+      document.getElementById('btnApplyJsonPaste').onclick = () => applyPaste(false);
+      document.getElementById('btnApplyJsonPasteFix').onclick = () => applyPaste(true);
+
+      // Controls
+      window.addEventListener('keydown', e => {
+        keysDown[e.code] = true;
+        if (e.code === 'Space' && !['INPUT','TEXTAREA'].includes(document.activeElement.tagName)) { e.preventDefault(); performContextAction(); }
+      });
+      window.addEventListener('keyup', e => { keysDown[e.code] = false; });
+      const bindPad = (id, code) => { const el = document.getElementById(id); el.onpointerdown = () => { keysDown[code] = true; }; el.onpointerup = el.onpointerleave = () => { keysDown[code] = false; }; };
+      bindPad('padUp','KeyW'); bindPad('padDown','KeyS'); bindPad('padLeft','KeyA'); bindPad('padRight','KeyD');
+      document.getElementById('btnContextAction').onclick = performContextAction;
+      document.getElementById('btnNextRoom').onclick = jumpToNextRoom;
+      document.getElementById('btnResetPos').onclick = resetPlayerPosition;
+      document.getElementById('btnUseStairs').onclick = () => { if (state.stairTarget !== null) triggerStairTransition(state.stairTarget); };
+      document.getElementById('btnChallengeBoss').onclick = triggerBossBattle;
+      document.getElementById('btnNewGame').onclick = () => { if (!state.activePath) return; delete state.progressMap[state.activePath.id]; safeSetStorage('loci_progress', JSON.stringify(state.progressMap)); resetRunLoadout(false); buildFloor3D(state.activePath, 0, false); showToast('New Game started!'); };
+      document.getElementById('btnSaveProg').onclick = () => saveCurrentProgress(true);
+      document.getElementById('btnLoadProg').onclick = () => { if (state.activePath && loadProgressForPath(state.activePath.id)) { buildFloor3D(state.activePath, 0, false); showToast('Loaded saved progress!'); } else showToast('No saved progress.'); };
+      document.getElementById('wallTexSelect').onchange = e => { state.wallStyle = e.target.value; buildDoomWalls(); };
+      document.getElementById('btnTestBattle').onclick = () => { const f = Object.values(state.activePath.floors[state.activeFloorIdx].nodes)[0]; startBattle(f ? f.bitmapString : null, () => showToast('Battle won!')); };
+      document.getElementById('btnMute').onclick = () => { state.muted = !state.muted; showToast(state.muted ? 'Muted' : 'Sound on'); };
+
+      // Constructor controls
+      document.getElementById('stepBadge1').onclick = () => { setEditorMode(null); showStep1(); };
+      document.getElementById('stepBadge2').onclick = showStep2;
+      document.getElementById('btnNewBox').onclick = () => {
+        setEditorMode(null);
+        document.getElementById('inputWordBox').value = '';
+        document.getElementById('inputObjectLabel').value = '';
+        document.getElementById('inputDescription').value = '';
+        state.draftGrid = new Uint8Array(256); renderBitmapEditor();
+        showStep1(); updateJoystickUI();
+      };
+      document.getElementById('btnLoadActiveToEditor').onclick = () => { if (state.activePath) { loadDungeonIntoEditor(state.activePath); showToast('Loaded current dungeon into editor!'); } };
+      document.getElementById('autoModeSelect').onchange = e => document.getElementById('autoNodeCount').classList.toggle('hidden', e.target.value !== 'long');
+      document.getElementById('btnAutoPath').onclick = () => {
+        const mode = document.getElementById('autoModeSelect').value;
+        const count = mode === 'fast' ? 4 : Math.max(2, Math.min(14, Number(document.getElementById('autoNodeCount').value) || 7));
+        try { autoPathFloor(currentCreatorFloor(), count, mode === 'fast'); updateJoystickUI(); playTone(720, 0.1); showToast(`Auto-pathed ${count} nodes (SAT clean)!`); }
+        catch (err) { showToast(err.message); }
+      };
+      document.getElementById('btnFixIntersections').onclick = () => {
+        const ok = fixIntersectionsPreserveNodes(currentCreatorFloor());
+        updateJoystickUI();
+        showToast(ok ? 'All intersections fixed via Backward SAT!' : 'Could not resolve all overlaps — try shorter distances.');
+      };
+
+      // Clickable 2D preview canvas to select existing node for editing
+      document.getElementById('preview2D').addEventListener('click', e => {
+        const rect = e.target.getBoundingClientRect();
+        const scaleX = e.target.width / rect.width, scaleY = e.target.height / rect.height;
+        const cx = (e.clientX - rect.left) * scaleX, cy = (e.clientY - rect.top) * scaleY;
+        const hit = state.lastPreviewNodes.find(n => Math.hypot(n.x - cx, n.y - cy) < 14);
+        if (hit) openNodeForEdit(hit.nodeId);
+      });
+
+      const joyBase = document.getElementById('joystickBase'); let joyDrag = false;
+      const updateJoy = e => {
+        const rect = joyBase.getBoundingClientRect(), dx = e.clientX - (rect.left + rect.width/2), dy = e.clientY - (rect.top + rect.height/2);
+        if (Math.hypot(dx, dy) < 10) return;
+        state.joyDir = Math.round(((Math.atan2(dy, dx) * 180 / Math.PI + 90 + 360) % 360) / 45) % 8;
+        updateJoystickUI();
+      };
+      joyBase.onpointerdown = e => { joyDrag = true; updateJoy(e); };
+      window.addEventListener('pointermove', e => { if (joyDrag) updateJoy(e); });
+      window.addEventListener('pointerup', () => { joyDrag = false; });
+      document.getElementById('joyDistSlider').oninput = e => { state.joyDist = Number(e.target.value); updateJoystickUI(); };
+
+      const setNodeType = t => {
+        state.pendingNodeType = t;
+        document.getElementById('btnTypeRoom').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t==='room'?'bg-indigo-600 text-white border-indigo-400':'bg-slate-800 text-slate-300 border-slate-700'}`;
+        document.getElementById('btnTypeStairUp').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t==='stair_up'?'bg-amber-500 text-slate-950 border-amber-300':'bg-slate-800 text-amber-300 border-amber-500/40'}`;
+        document.getElementById('btnTypeStairDown').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t==='stair_down'?'bg-sky-500 text-slate-950 border-sky-300':'bg-slate-800 text-sky-300 border-sky-500/40'}`;
+        document.getElementById('btnTypeBossEnd').className = `flex-1 py-1.5 rounded-lg text-xs font-medium border ${t==='boss_end'?'bg-rose-600 text-white border-rose-400':'bg-slate-800 text-rose-300 border-rose-500/40'}`;
+      };
+      document.getElementById('btnTypeRoom').onclick = () => setNodeType('room');
+      document.getElementById('btnTypeStairUp').onclick = () => setNodeType('stair_up');
+      document.getElementById('btnTypeStairDown').onclick = () => setNodeType('stair_down');
+      document.getElementById('btnTypeBossEnd').onclick = () => setNodeType('boss_end');
+
+      document.getElementById('btnConfirmTunnel').onclick = () => {
+        const floor = currentCreatorFloor(); rebuildFloorGeometry(floor);
+        const sat = backwardSATCheck(floor.shapes, floor.curX, floor.curY, state.joyDir, state.joyDist);
+        if (!sat.valid) return showToast(sat.reason);
+        state.pendingPlacement = sat; setEditorMode(null); showStep2();
+      };
+
+      document.getElementById('btnReadDescription').onclick = () => {
+        const res = synthesizeFromDescription(document.getElementById('inputWordBox').value, document.getElementById('inputDescription').value);
+        document.getElementById('inputWordBox').value = res.word;
+        document.getElementById('inputObjectLabel').value = res.objLabel;
+        state.draftGrid = res.grid; renderBitmapEditor(); playTone(580, 0.08);
+      };
+      document.querySelectorAll('.pal-btn').forEach(b => b.onclick = () => { state.activeBrush = Number(b.dataset.color); });
+      document.getElementById('btnCopyQr').onclick = () => { try { navigator.clipboard.writeText(document.getElementById('draftBitmapStr').value); } catch (_) {} showToast('Copied G16B2 bitmap!'); };
+
+      document.getElementById('btnCommitNode').onclick = () => {
+        const floor = currentCreatorFloor();
+        const word = document.getElementById('inputWordBox').value.trim() || 'Landmark';
+        const objectLabel = document.getElementById('inputObjectLabel').value.trim() || 'relic';
+        const promptText = document.getElementById('inputDescription').value.trim() || word;
+        const bitmapString = document.getElementById('draftBitmapStr').value;
+
+        if (state.editingNodeId) {
+          const id = state.editingNodeId;
+          const seg = floor.segments.find(s => s.nodeId === id);
+          if (seg) {
+            seg.dir = Number(document.getElementById('editNodeDir').value);
+            seg.dist = Math.max(2, Math.min(6, Number(document.getElementById('editNodeDist').value) || 3));
+          }
+          floor.nodes[id] = { word, objectLabel, promptText, bitmapString, type: document.getElementById('editNodeType').value };
+          setEditorMode(null); showStep1(); updateJoystickUI(); playTone(700, 0.08);
+          showToast(`Updated ${id} (${word})!`);
+          return;
+        }
+
+        if (!state.pendingPlacement) {
+          // Automatically place from current joystick if valid
+          rebuildFloorGeometry(floor);
+          const sat = backwardSATCheck(floor.shapes, floor.curX, floor.curY, state.joyDir, state.joyDist);
+          if (!sat.valid) return showToast(sat.reason);
+          state.pendingPlacement = sat;
+        }
+        const nodeId = `n${floor.segments.length}`;
+        floor.segments.push({ dist: state.joyDist, dir: state.joyDir, nodeId });
+        floor.nodes[nodeId] = { word, objectLabel, promptText, bitmapString, type: state.pendingNodeType };
+        if (state.pendingNodeType === 'stair_up' && state.creatorFloorIdx === state.creatorFloors.length - 1) {
+          state.creatorFloors.push({ floorIndex: state.creatorFloors.length, segments: [], nodes: {}, shapes: [{ poly: makeSquarePoly(0, 0, 0.55) }], curX: 0, curY: 0 });
+        }
+        state.pendingPlacement = null; setNodeType('room'); showStep1(); updateJoystickUI(); playTone(660, 0.08);
+        showToast(`Added ${nodeId} (${word})!`);
+      };
+
+      document.getElementById('btnDeleteEditingNode').onclick = () => {
+        if (!state.editingNodeId) return;
+        const floor = currentCreatorFloor(), id = state.editingNodeId;
+        floor.segments = floor.segments.filter(s => s.nodeId !== id);
+        delete floor.nodes[id];
+        setEditorMode(null); showStep1(); updateJoystickUI(); showToast(`Deleted ${id}.`);
+      };
+
+      document.getElementById('btnPrevFloor').onclick = () => { if (state.creatorFloorIdx > 0) { state.creatorFloorIdx--; setEditorMode(null); updateJoystickUI(); } };
+      document.getElementById('btnNextFloor').onclick = () => {
+        if (state.creatorFloorIdx < state.creatorFloors.length - 1) state.creatorFloorIdx++;
+        else { state.creatorFloors.push({ floorIndex: state.creatorFloors.length, segments: [], nodes: {}, shapes: [{ poly: makeSquarePoly(0, 0, 0.55) }], curX: 0, curY: 0 }); state.creatorFloorIdx = state.creatorFloors.length - 1; }
+        setEditorMode(null); updateJoystickUI();
+      };
+
+      document.getElementById('btnSavePath').onclick = async () => {
+        const title = document.getElementById('inputPathTitle').value.trim() || `Loci Dungeon #${state.paths.length + 1}`;
+        const floorsOut = state.creatorFloors.filter(f => f.segments.length > 0).map((f, idx) => ({
+          floorIndex: idx, pathString: 'v1|' + f.segments.map(s => `${s.dist}:${s.dir}:${s.nodeId}`).join('|'), nodes: f.nodes
+        }));
+        if (!floorsOut.length) return showToast('Add or auto-path at least one node first.');
+        const docObj = { id: 'local-' + Date.now(), title, floors: floorsOut };
+        if (state.firebaseConnected && state.user) {
+          const ref = await state.fb.addDoc(state.fb.collection(state.fb.db, 'paths'), docObj);
+          docObj.id = ref.id;
+        } else {
+          state.paths.unshift(docObj); safeSetStorage('loci_dungeon_paths', JSON.stringify(state.paths));
+        }
+        renderPathList(); buildFloor3D(docObj, 0, true); switchTab(false); showToast(`Saved & launched "${title}"!`);
+      };
+
+      document.getElementById('closeLandmarkModal').onclick = () => document.getElementById('landmarkModal').classList.add('hidden');
+      document.getElementById('btnAuth').onclick = () => document.getElementById('authModal').classList.remove('hidden');
+      document.getElementById('closeAuthModal').onclick = () => document.getElementById('authModal').classList.add('hidden');
+      document.getElementById('btnFirebase').onclick = () => document.getElementById('firebaseModal').classList.remove('hidden');
+      document.getElementById('closeFirebaseModal').onclick = () => document.getElementById('firebaseModal').classList.add('hidden');
+      document.getElementById('btnConnectFirebase').onclick = async () => { try { await connectFirebase(JSON.parse(document.getElementById('firebaseConfigInput').value)); document.getElementById('firebaseModal').classList.add('hidden'); } catch (err) { showToast('Connection failed: ' + err.message); } };
+      document.getElementById('btnUseDemo').onclick = () => { document.getElementById('firebaseModal').classList.add('hidden'); showToast('Local Mode active'); };
+    });
+  </script>
+</body>
+</html>
