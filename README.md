@@ -57,3 +57,10 @@ Open `voxel_maze_client.html` directly in a modern browser—it runs immediately
 
 
 (eventually... **When WORKING** click **Firebase** in the top bar and paste your `firebaseConfig` JSON)
+
+## LLM Prompt Constructor & Large-Scale Layout Format
+
+The JSON structure and the Loci Dungeon HTML file are organized around a constructor format intended to expose node, floor, and layout data directly to an LLM prompt. The goal is to make generating larger sets of memory nodes—complete with floor assignments and spatial layouts—easier to assemble and attach to the program.
+
+* **Purpose:** Streamlines scaling up memory node sets alongside floors and layouts so they integrate more easily with the application.
+* **Starting Point Status:** Designed as an architectural starting point rather than a guaranteed plug-and-play solution out of the box; expect iteration as you test and refine prompt outputs.
